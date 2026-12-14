@@ -1,9 +1,6 @@
 import * as core from '@actions/core';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import micromatch from 'micromatch';
-
-const execAsync = promisify(exec);
+import { git } from './git';
 
 export interface ChangedFile {
   path: string;
@@ -64,35 +61,34 @@ export async function detectChangedFiles(
  */
 async function getChangedFilesFromGit(): Promise<ChangedFile[]> {
   const eventName = process.env.GITHUB_EVENT_NAME;
-  const baseSha = process.env.GITHUB_BASE_REF 
-    ? `origin/${process.env.GITHUB_BASE_REF}` 
-    : 'HEAD~1';
+  const baseRef = process.env.GITHUB_BASE_REF;
+  const baseSha = baseRef ? `origin/${baseRef}` : 'HEAD~1';
   
-  let diffCommand: string;
+  let diffArgs: string[];
   
   if (eventName === 'pull_request') {
     // For PRs, diff against the base branch
     // First fetch the base ref to ensure we have it
-    try {
-      await execAsync(`git fetch origin ${process.env.GITHUB_BASE_REF} --depth=1`);
-    } catch (error) {
-      core.debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+    if (baseRef) {
+      try {
+        await git(['fetch', 'origin', '--depth=1', '--', baseRef]);
+      } catch (error) {
+        core.debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+      }
     }
-    diffCommand = `git diff --name-status ${baseSha}...HEAD`;
+    diffArgs = ['diff', '--name-status', `${baseSha}...HEAD`];
   } else {
     // For push events, diff against the parent commit
-    diffCommand = 'git diff --name-status HEAD~1 HEAD';
+    diffArgs = ['diff', '--name-status', 'HEAD~1', 'HEAD'];
   }
 
-  core.debug(`Running: ${diffCommand}`);
-
   try {
-    const { stdout } = await execAsync(diffCommand);
+    const stdout = await git(diffArgs);
     return parseGitDiffNameStatus(stdout);
   } catch (error) {
     // If there's no parent commit (initial commit), get all files
     core.debug(`Diff command failed, trying to list all files: ${error}`);
-    const { stdout } = await execAsync('git ls-files');
+    const stdout = await git(['ls-files']);
     return stdout
       .trim()
       .split('\n')

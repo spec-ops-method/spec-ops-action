@@ -1,9 +1,6 @@
 import * as core from '@actions/core';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { ChangedFile } from './file-detector';
-
-const execAsync = promisify(exec);
+import { git } from './git';
 
 export interface DiffOptions {
   contextLines: number;
@@ -44,26 +41,12 @@ async function generateDiffForFile(
   const { contextLines, maxLines } = options;
   
   try {
-    let diffCommand: string;
     const baseSha = getBaseSha();
+    const paths = file.changeType === 'renamed' && file.previousPath
+      ? [file.previousPath, file.path]
+      : [file.path];
 
-    if (file.changeType === 'deleted') {
-      // For deleted files, show the content that was removed
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-    } else if (file.changeType === 'added') {
-      // For new files, show the entire content as added
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-    } else if (file.changeType === 'renamed' && file.previousPath) {
-      // For renamed files, diff between old and new paths
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.previousPath}" "${file.path}"`;
-    } else {
-      // For modified files
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-    }
-
-    core.debug(`Running: ${diffCommand}`);
-    
-    const { stdout } = await execAsync(diffCommand, { maxBuffer: 10 * 1024 * 1024 });
+    const stdout = await git(['diff', `-U${contextLines}`, baseSha, 'HEAD', '--', ...paths]);
     
     return processDiffOutput(file, stdout, maxLines);
   } catch (error) {

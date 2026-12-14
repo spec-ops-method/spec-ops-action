@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { renderIssue, getDefaultTemplate, RenderOptions, TemplateContext } from '../src/template-renderer';
+import { renderIssue, getDefaultTemplate, isInsideDirectory, RenderOptions, TemplateContext } from '../src/template-renderer';
 import { FileDiff } from '../src/diff-generator';
 import { ChangedFile } from '../src/file-detector';
 
@@ -145,4 +145,19 @@ describe('template-renderer', () => {
       expect(template).toContain('- [ ] Determined if code changes are required');
     });
   });
+
+  describe('isInsideDirectory', () => {
+    it('accepts the directory itself and its descendants', () => {
+      expect(isInsideDirectory('/repo', '/repo')).toBe(true);
+      expect(isInsideDirectory('/repo/.github/t.md', '/repo')).toBe(true);
+      expect(isInsideDirectory('/repo/..notparent.md', '/repo')).toBe(true);
+    });
+
+    it('rejects parents and sibling directories sharing a prefix', () => {
+      expect(isInsideDirectory('/etc/passwd', '/repo')).toBe(false);
+      expect(isInsideDirectory('/', '/repo')).toBe(false);
+      expect(isInsideDirectory('/repo-evil/t.md', '/repo')).toBe(false);
+    });
+  });
 });
+

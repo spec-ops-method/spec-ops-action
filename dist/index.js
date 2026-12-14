@@ -2,13 +2,13 @@ import { createRequire as __WEBPACK_EXTERNAL_createRequire } from "module";
 const __WEBPACK_EXTERNAL_createRequire_require = __WEBPACK_EXTERNAL_createRequire(import.meta.url);
 import { EOL as __WEBPACK_EXTERNAL_MODULE_os_EOL__, default as __WEBPACK_EXTERNAL_MODULE_os_default__ } from "os";
 import { randomUUID as __WEBPACK_EXTERNAL_MODULE_crypto_randomUUID__ } from "crypto";
-import { appendFileSync as __WEBPACK_EXTERNAL_MODULE_fs_appendFileSync__, constants as __WEBPACK_EXTERNAL_MODULE_fs_constants__, existsSync as __WEBPACK_EXTERNAL_MODULE_fs_existsSync__, promises as __WEBPACK_EXTERNAL_MODULE_fs_promises__, readFileSync as __WEBPACK_EXTERNAL_MODULE_fs_readFileSync__ } from "fs";
-import { basename as __WEBPACK_EXTERNAL_MODULE_path_basename__, delimiter as __WEBPACK_EXTERNAL_MODULE_path_delimiter__, dirname as __WEBPACK_EXTERNAL_MODULE_path_dirname__, extname as __WEBPACK_EXTERNAL_MODULE_path_extname__, join as __WEBPACK_EXTERNAL_MODULE_path_join__, resolve as __WEBPACK_EXTERNAL_MODULE_path_resolve__, sep as __WEBPACK_EXTERNAL_MODULE_path_sep__ } from "path";
+import { appendFileSync as __WEBPACK_EXTERNAL_MODULE_fs_appendFileSync__, constants as __WEBPACK_EXTERNAL_MODULE_fs_constants__, existsSync as __WEBPACK_EXTERNAL_MODULE_fs_existsSync__, promises as __WEBPACK_EXTERNAL_MODULE_fs_promises__, readFileSync as __WEBPACK_EXTERNAL_MODULE_fs_readFileSync__, realpathSync as __WEBPACK_EXTERNAL_MODULE_fs_realpathSync__ } from "fs";
+import { basename as __WEBPACK_EXTERNAL_MODULE_path_basename__, delimiter as __WEBPACK_EXTERNAL_MODULE_path_delimiter__, dirname as __WEBPACK_EXTERNAL_MODULE_path_dirname__, extname as __WEBPACK_EXTERNAL_MODULE_path_extname__, isAbsolute as __WEBPACK_EXTERNAL_MODULE_path_isAbsolute__, join as __WEBPACK_EXTERNAL_MODULE_path_join__, relative as __WEBPACK_EXTERNAL_MODULE_path_relative__, resolve as __WEBPACK_EXTERNAL_MODULE_path_resolve__, sep as __WEBPACK_EXTERNAL_MODULE_path_sep__ } from "path";
 import "http";
 import "https";
 import "string_decoder";
 import { EventEmitter as __WEBPACK_EXTERNAL_MODULE_events_EventEmitter__ } from "events";
-import { exec as __WEBPACK_EXTERNAL_MODULE_child_process_exec__, spawn as __WEBPACK_EXTERNAL_MODULE_child_process_spawn__ } from "child_process";
+import { execFile as __WEBPACK_EXTERNAL_MODULE_child_process_execFile__, spawn as __WEBPACK_EXTERNAL_MODULE_child_process_spawn__ } from "child_process";
 import "assert";
 import { setTimeout as __WEBPACK_EXTERNAL_MODULE_timers_setTimeout__ } from "timers";
 import { promisify as __WEBPACK_EXTERNAL_MODULE_util_promisify__ } from "util";
@@ -50775,6 +50775,21 @@ function getOctokit(token, options, ...additionalPlugins) {
 //# sourceMappingURL=github.js.map
 ;// external "util"
 
+;// ./src/git.ts
+
+
+
+const execFileAsync = __WEBPACK_EXTERNAL_MODULE_util_promisify__(__WEBPACK_EXTERNAL_MODULE_child_process_execFile__);
+/**
+ * Runs a git command without a shell, so file paths and refs are passed
+ * as literal arguments and cannot be interpreted as shell syntax.
+ */
+async function git(args) {
+    core_debug(`Running: git ${args.join(' ')}`);
+    const { stdout } = await execFileAsync('git', args, { maxBuffer: 10 * 1024 * 1024 });
+    return stdout;
+}
+
 // EXTERNAL MODULE: ./node_modules/micromatch/index.js
 var micromatch = __nccwpck_require__(8785);
 var micromatch_default = /*#__PURE__*/__nccwpck_require__.n(micromatch);
@@ -50782,8 +50797,6 @@ var micromatch_default = /*#__PURE__*/__nccwpck_require__.n(micromatch);
 
 
 
-
-const execAsync = __WEBPACK_EXTERNAL_MODULE_util_promisify__(__WEBPACK_EXTERNAL_MODULE_child_process_exec__);
 /**
  * Detects which specification files have changed in the current commit or PR
  */
@@ -50815,34 +50828,34 @@ async function detectChangedFiles(options) {
  */
 async function getChangedFilesFromGit() {
     const eventName = process.env.GITHUB_EVENT_NAME;
-    const baseSha = process.env.GITHUB_BASE_REF
-        ? `origin/${process.env.GITHUB_BASE_REF}`
-        : 'HEAD~1';
-    let diffCommand;
+    const baseRef = process.env.GITHUB_BASE_REF;
+    const baseSha = baseRef ? `origin/${baseRef}` : 'HEAD~1';
+    let diffArgs;
     if (eventName === 'pull_request') {
         // For PRs, diff against the base branch
         // First fetch the base ref to ensure we have it
-        try {
-            await execAsync(`git fetch origin ${process.env.GITHUB_BASE_REF} --depth=1`);
+        if (baseRef) {
+            try {
+                await git(['fetch', 'origin', '--depth=1', '--', baseRef]);
+            }
+            catch (error) {
+                core_debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+            }
         }
-        catch (error) {
-            core_debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
-        }
-        diffCommand = `git diff --name-status ${baseSha}...HEAD`;
+        diffArgs = ['diff', '--name-status', `${baseSha}...HEAD`];
     }
     else {
         // For push events, diff against the parent commit
-        diffCommand = 'git diff --name-status HEAD~1 HEAD';
+        diffArgs = ['diff', '--name-status', 'HEAD~1', 'HEAD'];
     }
-    core_debug(`Running: ${diffCommand}`);
     try {
-        const { stdout } = await execAsync(diffCommand);
+        const stdout = await git(diffArgs);
         return parseGitDiffNameStatus(stdout);
     }
     catch (error) {
         // If there's no parent commit (initial commit), get all files
         core_debug(`Diff command failed, trying to list all files: ${error}`);
-        const { stdout } = await execAsync('git ls-files');
+        const stdout = await git(['ls-files']);
         return stdout
             .trim()
             .split('\n')
@@ -50933,8 +50946,6 @@ function parsePatterns(singlePattern, multiPattern) {
 ;// ./src/diff-generator.ts
 
 
-
-const diff_generator_execAsync = __WEBPACK_EXTERNAL_MODULE_util_promisify__(__WEBPACK_EXTERNAL_MODULE_child_process_exec__);
 /**
  * Generates git diffs for the specified changed files
  */
@@ -50952,26 +50963,11 @@ async function generateDiffs(files, options) {
 async function generateDiffForFile(file, options) {
     const { contextLines, maxLines } = options;
     try {
-        let diffCommand;
         const baseSha = getBaseSha();
-        if (file.changeType === 'deleted') {
-            // For deleted files, show the content that was removed
-            diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-        }
-        else if (file.changeType === 'added') {
-            // For new files, show the entire content as added
-            diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-        }
-        else if (file.changeType === 'renamed' && file.previousPath) {
-            // For renamed files, diff between old and new paths
-            diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.previousPath}" "${file.path}"`;
-        }
-        else {
-            // For modified files
-            diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-        }
-        core_debug(`Running: ${diffCommand}`);
-        const { stdout } = await diff_generator_execAsync(diffCommand, { maxBuffer: 10 * 1024 * 1024 });
+        const paths = file.changeType === 'renamed' && file.previousPath
+            ? [file.previousPath, file.path]
+            : [file.path];
+        const stdout = await git(['diff', `-U${contextLines}`, baseSha, 'HEAD', '--', ...paths]);
         return processDiffOutput(file, stdout, maxLines);
     }
     catch (error) {
@@ -51146,14 +51142,17 @@ function resolveBodyTemplate(templateInput) {
     // Check if it's a file path
     if (templateInput.endsWith('.md') || templateInput.includes('/')) {
         try {
-            const templatePath = __WEBPACK_EXTERNAL_MODULE_path_resolve__(process.cwd(), templateInput);
-            // Reject absolute paths or paths outside the workspace
             const repoRoot = process.cwd();
-            if (!templatePath.startsWith(repoRoot)) {
+            const templatePath = __WEBPACK_EXTERNAL_MODULE_path_resolve__(repoRoot, templateInput);
+            if (!isInsideDirectory(templatePath, repoRoot)) {
                 warning(`Template path resolves outside repo root: ${templatePath}. Using default template.`);
                 return DEFAULT_TEMPLATE;
             }
             if (__WEBPACK_EXTERNAL_MODULE_fs_existsSync__(templatePath)) {
+                if (!isInsideDirectory(__WEBPACK_EXTERNAL_MODULE_fs_realpathSync__(templatePath), __WEBPACK_EXTERNAL_MODULE_fs_realpathSync__(repoRoot))) {
+                    warning(`Template path links outside repo root: ${templatePath}. Using default template.`);
+                    return DEFAULT_TEMPLATE;
+                }
                 core_debug(`Loading template from file: ${templatePath}`);
                 return __WEBPACK_EXTERNAL_MODULE_fs_readFileSync__(templatePath, 'utf-8');
             }
@@ -51169,6 +51168,14 @@ function resolveBodyTemplate(templateInput) {
     }
     // Treat as inline template
     return templateInput;
+}
+/**
+ * Returns true if target is dir itself or a descendant of it
+ */
+function isInsideDirectory(target, dir) {
+    const relative = __WEBPACK_EXTERNAL_MODULE_path_relative__(dir, target);
+    return relative === '' ||
+        (relative !== '..' && !relative.startsWith(`..${__WEBPACK_EXTERNAL_MODULE_path_sep__}`) && !__WEBPACK_EXTERNAL_MODULE_path_isAbsolute__(relative));
 }
 /**
  * Gets the repository URL from environment
@@ -51317,8 +51324,6 @@ function parseCommaSeparatedList(input) {
 
 
 
-
-const src_execAsync = __WEBPACK_EXTERNAL_MODULE_util_promisify__(__WEBPACK_EXTERNAL_MODULE_child_process_exec__);
 async function run() {
     try {
         // Validate event type
@@ -51460,11 +51465,11 @@ async function buildContextFromEnvironment() {
     };
     // Get commit information
     try {
-        const { stdout: commitMessage } = await src_execAsync('git log -1 --format=%s');
+        const commitMessage = await git(['log', '-1', '--format=%s']);
         context.commit_message = commitMessage.trim();
-        const { stdout: commitDate } = await src_execAsync('git log -1 --format=%ci');
+        const commitDate = await git(['log', '-1', '--format=%ci']);
         context.commit_date = commitDate.trim();
-        const { stdout: authorName } = await src_execAsync('git log -1 --format=%an');
+        const authorName = await git(['log', '-1', '--format=%an']);
         // Try to get GitHub username from the commit, fall back to author name
         context.author = process.env.GITHUB_ACTOR || authorName.trim();
     }

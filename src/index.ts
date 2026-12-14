@@ -1,13 +1,10 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import { git } from './git';
 import { detectChangedFiles, parsePatterns, FileDetectorOptions } from './file-detector';
 import { generateDiffs, DiffOptions } from './diff-generator';
 import { renderIssue, RenderOptions, TemplateContext } from './template-renderer';
 import { createIssues, resolveMilestone, parseCommaSeparatedList, IssueOptions } from './issue-creator';
-
-const execAsync = promisify(exec);
 
 interface ActionInputs {
   // File detection
@@ -215,13 +212,13 @@ async function buildContextFromEnvironment(): Promise<Partial<TemplateContext>> 
 
   // Get commit information
   try {
-    const { stdout: commitMessage } = await execAsync('git log -1 --format=%s');
+    const commitMessage = await git(['log', '-1', '--format=%s']);
     context.commit_message = commitMessage.trim();
     
-    const { stdout: commitDate } = await execAsync('git log -1 --format=%ci');
+    const commitDate = await git(['log', '-1', '--format=%ci']);
     context.commit_date = commitDate.trim();
     
-    const { stdout: authorName } = await execAsync('git log -1 --format=%an');
+    const authorName = await git(['log', '-1', '--format=%an']);
     // Try to get GitHub username from the commit, fall back to author name
     context.author = process.env.GITHUB_ACTOR || authorName.trim();
   } catch (error) {

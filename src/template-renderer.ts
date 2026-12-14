@@ -184,14 +184,17 @@ function resolveBodyTemplate(templateInput: string): string {
   // Check if it's a file path
   if (templateInput.endsWith('.md') || templateInput.includes('/')) {
     try {
-      const templatePath = path.resolve(process.cwd(), templateInput);
-      // Reject absolute paths or paths outside the workspace
       const repoRoot = process.cwd();
-      if (!templatePath.startsWith(repoRoot)) {
+      const templatePath = path.resolve(repoRoot, templateInput);
+      if (!isInsideDirectory(templatePath, repoRoot)) {
         core.warning(`Template path resolves outside repo root: ${templatePath}. Using default template.`);
         return DEFAULT_TEMPLATE;
       }
       if (fs.existsSync(templatePath)) {
+        if (!isInsideDirectory(fs.realpathSync(templatePath), fs.realpathSync(repoRoot))) {
+          core.warning(`Template path links outside repo root: ${templatePath}. Using default template.`);
+          return DEFAULT_TEMPLATE;
+        }
         core.debug(`Loading template from file: ${templatePath}`);
         return fs.readFileSync(templatePath, 'utf-8');
       } else {
@@ -206,6 +209,15 @@ function resolveBodyTemplate(templateInput: string): string {
   
   // Treat as inline template
   return templateInput;
+}
+
+/**
+ * Returns true if target is dir itself or a descendant of it
+ */
+export function isInsideDirectory(target: string, dir: string): boolean {
+  const relative = path.relative(dir, target);
+  return relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 /**
