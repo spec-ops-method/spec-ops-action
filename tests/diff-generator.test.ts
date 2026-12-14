@@ -20,6 +20,14 @@ describe('diff-generator', () => {
       expect(result).toBe('```diff\n' + diff + '\n```');
     });
 
+    it('uses a fence longer than any backtick run so content cannot escape', () => {
+      const diff = ' intro\n+```\n+@everyone <img src=x>\n+````\n';
+
+      const result = formatDiffAsCodeBlock(diff);
+
+      expect(result).toBe('`````diff\n' + diff + '\n`````');
+    });
+
     it('should handle empty diff', () => {
       const result = formatDiffAsCodeBlock('');
       expect(result).toBe('```\nNo changes detected.\n```');

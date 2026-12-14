@@ -51097,13 +51097,16 @@ function processDiffOutput(file, rawDiff, maxLines) {
     };
 }
 /**
- * Formats a diff as a markdown code block
+ * Formats a diff as a markdown code block. The fence is made longer than any
+ * backtick run in the diff so the content can't close the block early.
  */
 function formatDiffAsCodeBlock(diff) {
     if (!diff || diff.trim().length === 0) {
         return '```\nNo changes detected.\n```';
     }
-    return '```diff\n' + diff + '\n```';
+    const longestRun = Math.max(0, ...(diff.match(/`+/g) ?? []).map(run => run.length));
+    const fence = '`'.repeat(Math.max(3, longestRun + 1));
+    return `${fence}diff\n${diff}\n${fence}`;
 }
 
 // EXTERNAL MODULE: ./node_modules/handlebars/lib/index.js
