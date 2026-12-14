@@ -1,3 +1,4 @@
+import { describe, it, expect } from 'vitest';
 import { parseCommaSeparatedList } from '../src/issue-creator';
 
 describe('issue-creator', () => {

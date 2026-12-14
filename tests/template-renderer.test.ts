@@ -1,3 +1,4 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { renderIssue, getDefaultTemplate, RenderOptions, TemplateContext } from '../src/template-renderer';
 import { FileDiff } from '../src/diff-generator';
 import { ChangedFile } from '../src/file-detector';
