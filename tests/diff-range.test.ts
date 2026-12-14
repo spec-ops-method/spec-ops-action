@@ -78,4 +78,37 @@ describe('resolveDiffRange', () => {
     const [diff] = await generateDiffs(files, { contextLines: 3, maxLines: 500 }, range);
     expect(diff.diff).toContain('+v1');
   });
+
+  it('diffs a PR merge commit against its first parent', async () => {
+    repo.commit({ 'a-specification.md': 'a1\n', 'b-specification.md': 'b1\n' });
+    repo.git('checkout', '-qb', 'feature');
+    repo.commit({ 'a-specification.md': 'a1\na2\n' }, 'PR change');
+    repo.git('checkout', '-q', '-');
+    repo.commit({ 'b-specification.md': 'b1\nb2\n' }, 'base branch moved on');
+    repo.git('merge', '-q', '--no-ff', '-m', 'Merge feature', 'feature');
+
+    const range = await resolveDiffRange({
+      eventName: 'pull_request',
+      payload: {},
+      sha: repo.git('rev-parse', 'HEAD'),
+      baseRef: 'main',
+    });
+    expect(range).toEqual({ base: 'HEAD^1', head: 'HEAD', mergeBase: false });
+
+    const files = await detectChangedFiles(detectorOptions, range);
+    expect(files).toEqual([{ path: 'a-specification.md', changeType: 'modified' }]);
+  });
+
+  it('fails instead of flagging every file when the range cannot be diffed', async () => {
+    repo.commit({ 'a-specification.md': 'a1\n' });
+    const range = await resolveDiffRange({
+      eventName: 'pull_request',
+      payload: {},
+      sha: repo.git('rev-parse', 'HEAD'),
+      baseRef: 'main',
+    });
+
+    await expect(detectChangedFiles(detectorOptions, range)).rejects.toThrow(/fetch-depth/);
+  });
 });
+

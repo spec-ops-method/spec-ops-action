@@ -1,10 +1,10 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { git } from './git';
+import { buildEventContext } from './context';
 import { detectChangedFiles, parsePatterns, FileDetectorOptions } from './file-detector';
 import { generateDiffs, DiffOptions } from './diff-generator';
 import { resolveDiffRange } from './diff-range';
-import { renderIssue, RenderOptions, TemplateContext } from './template-renderer';
+import { renderIssue, RenderOptions } from './template-renderer';
 import { createIssues, resolveMilestone, parseCommaSeparatedList, IssueOptions } from './issue-creator';
 
 interface ActionInputs {
@@ -110,7 +110,15 @@ async function run(): Promise<void> {
     const diffs = await generateDiffs(changedFiles, diffOptions, range);
 
     // Get context for templates
-    const templateContext = await buildContextFromEnvironment();
+    const templateContext = await buildEventContext({
+      eventName,
+      sha: github.context.sha,
+      ref: github.context.ref,
+      actor: process.env.GITHUB_ACTOR,
+      refName: process.env.GITHUB_REF_NAME,
+      headRef: process.env.GITHUB_HEAD_REF,
+      pullRequest: github.context.payload.pull_request,
+    });
 
     // Render issues
     const renderOptions: RenderOptions = {
@@ -178,6 +186,9 @@ async function run(): Promise<void> {
 
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    if (error instanceof Error && error.cause) {
+      core.info(`Cause: ${error.cause}`);
+    }
     core.setFailed(`Action failed: ${errorMessage}`);
   }
 }
@@ -212,40 +223,6 @@ function parseInputs(): ActionInputs {
     dryRun: core.getBooleanInput('dry-run'),
     githubToken: core.getInput('github-token') || process.env.GITHUB_TOKEN || '',
   };
-}
-
-async function buildContextFromEnvironment(): Promise<Partial<TemplateContext>> {
-  const context: Partial<TemplateContext> = {
-    commit_sha: github.context.sha,
-    commit_sha_short: github.context.sha.substring(0, 7),
-    branch: process.env.GITHUB_REF_NAME || github.context.ref.replace('refs/heads/', ''),
-  };
-
-  // Get commit information
-  try {
-    const commitMessage = await git(['log', '-1', '--format=%s']);
-    context.commit_message = commitMessage.trim();
-    
-    const commitDate = await git(['log', '-1', '--format=%ci']);
-    context.commit_date = commitDate.trim();
-    
-    const authorName = await git(['log', '-1', '--format=%an']);
-    // Try to get GitHub username from the commit, fall back to author name
-    context.author = process.env.GITHUB_ACTOR || authorName.trim();
-  } catch (error) {
-    core.debug(`Could not get commit info: ${error}`);
-  }
-
-  // Get PR information if this is a pull request
-  if (github.context.eventName === 'pull_request') {
-    const prNumber = github.context.payload.pull_request?.number;
-    if (prNumber) {
-      context.pr_number = prNumber.toString();
-      context.pr_title = github.context.payload.pull_request?.title || '';
-    }
-  }
-
-  return context;
 }
 
 function setEmptyOutputs(): void {

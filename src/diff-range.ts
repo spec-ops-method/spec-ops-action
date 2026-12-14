@@ -26,13 +26,20 @@ const NULL_SHA = /^0+$/;
  * when there is no base to compare against (e.g. the repository's first commit).
  */
 export async function resolveDiffRange(ctx: RangeContext): Promise<DiffRange | null> {
-  if (ctx.eventName === 'pull_request' && ctx.baseRef) {
-    try {
-      await git(['fetch', '--depth=1', 'origin', '--', ctx.baseRef]);
-    } catch (error) {
-      core.debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+  if (ctx.eventName === 'pull_request') {
+    // The default PR checkout is a merge commit whose first parent is the base
+    // branch, so HEAD^1..HEAD is exactly what the PR changes
+    if (await commitExists('HEAD^2')) {
+      return { base: 'HEAD^1', head: 'HEAD', mergeBase: false };
     }
-    return { base: `origin/${ctx.baseRef}`, head: 'HEAD', mergeBase: true };
+    if (ctx.baseRef) {
+      try {
+        await git(['fetch', '--depth=1', 'origin', '--', ctx.baseRef]);
+      } catch (error) {
+        core.debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+      }
+      return { base: `origin/${ctx.baseRef}`, head: 'HEAD', mergeBase: true };
+    }
   }
 
   const { before, after } = ctx.payload;

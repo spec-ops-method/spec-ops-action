@@ -195,17 +195,17 @@ The following variables are available in Handlebars templates:
 | `{{ file_link }}` | URL to the file |
 | `{{ diff }}` | Git diff as code block |
 | `{{ diff_raw }}` | Raw git diff |
-| `{{ commit_sha }}` | Full commit SHA |
+| `{{ commit_sha }}` | Full commit SHA (the PR's head commit for pull requests) |
 | `{{ commit_sha_short }}` | Short (7-char) commit SHA |
 | `{{ commit_link }}` | URL to the commit |
 | `{{ commit_message }}` | Commit message |
 | `{{ commit_date }}` | Date of the commit |
-| `{{ author }}` | GitHub username |
+| `{{ author }}` | GitHub username (the PR author for pull requests, otherwise the user who triggered the run) |
 | `{{ pull_request }}` | Boolean: true if PR-triggered |
 | `{{ pr_number }}` | PR number (if applicable) |
 | `{{ pr_link }}` | URL to the PR |
 | `{{ pr_title }}` | PR title |
-| `{{ branch }}` | Branch name |
+| `{{ branch }}` | Branch name (the PR's head branch for pull requests) |
 | `{{ change_type }}` | `added`, `modified`, `deleted`, or `renamed` |
 | `{{ previous_path }}` | Previous path (for renames) |
 

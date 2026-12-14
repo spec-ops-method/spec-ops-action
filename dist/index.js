@@ -50790,6 +50790,41 @@ async function git(args) {
     return stdout;
 }
 
+;// ./src/context.ts
+
+
+/**
+ * Builds the commit/PR/branch template variables for the triggering event.
+ * For pull requests this describes the PR's head commit rather than the
+ * temporary merge commit that actions/checkout checks out by default.
+ */
+async function buildEventContext(event) {
+    const pr = event.eventName === 'pull_request' ? event.pullRequest : undefined;
+    const commitSha = pr?.head?.sha || event.sha;
+    const context = {
+        commit_sha: commitSha,
+        commit_sha_short: commitSha.substring(0, 7),
+        branch: pr
+            ? event.headRef || ''
+            : event.refName || event.ref.replace(/^refs\/(heads|tags)\//, ''),
+        author: pr?.user?.login || event.actor || '',
+    };
+    try {
+        const [message, date, authorName] = (await git(['log', '-1', '--format=%s%n%ci%n%an', commitSha, '--'])).split('\n');
+        context.commit_message = message;
+        context.commit_date = date;
+        context.author ||= authorName;
+    }
+    catch (error) {
+        core_debug(`Could not get commit info for ${commitSha}: ${error}`);
+    }
+    if (pr?.number) {
+        context.pr_number = pr.number.toString();
+        context.pr_title = pr.title || '';
+    }
+    return context;
+}
+
 // EXTERNAL MODULE: ./node_modules/micromatch/index.js
 var micromatch = __nccwpck_require__(8785);
 var micromatch_default = /*#__PURE__*/__nccwpck_require__.n(micromatch);
@@ -50802,14 +50837,21 @@ const NULL_SHA = /^0+$/;
  * when there is no base to compare against (e.g. the repository's first commit).
  */
 async function resolveDiffRange(ctx) {
-    if (ctx.eventName === 'pull_request' && ctx.baseRef) {
-        try {
-            await git(['fetch', '--depth=1', 'origin', '--', ctx.baseRef]);
+    if (ctx.eventName === 'pull_request') {
+        // The default PR checkout is a merge commit whose first parent is the base
+        // branch, so HEAD^1..HEAD is exactly what the PR changes
+        if (await commitExists('HEAD^2')) {
+            return { base: 'HEAD^1', head: 'HEAD', mergeBase: false };
         }
-        catch (error) {
-            core_debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+        if (ctx.baseRef) {
+            try {
+                await git(['fetch', '--depth=1', 'origin', '--', ctx.baseRef]);
+            }
+            catch (error) {
+                core_debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+            }
+            return { base: `origin/${ctx.baseRef}`, head: 'HEAD', mergeBase: true };
         }
-        return { base: `origin/${ctx.baseRef}`, head: 'HEAD', mergeBase: true };
     }
     const { before, after } = ctx.payload;
     if (ctx.eventName === 'push' && before && !NULL_SHA.test(before)) {
@@ -50889,25 +50931,22 @@ async function detectChangedFiles(options, range) {
  * commit), every tracked file is treated as added.
  */
 async function getChangedFilesFromGit(range) {
-    const diffArgs = range
-        ? ['diff', '--name-status', ...rangeArgs(range)]
-        : null;
-    try {
-        if (!diffArgs) {
-            throw new Error('No base commit to compare against');
-        }
-        const stdout = await git(diffArgs);
-        return parseGitDiffNameStatus(stdout);
-    }
-    catch (error) {
-        // If there's no parent commit (initial commit), get all files
-        core_debug(`Diff command failed, trying to list all files: ${error}`);
+    if (!range) {
         const stdout = await git(['ls-files']);
         return stdout
             .trim()
             .split('\n')
             .filter(line => line.length > 0)
             .map(path => ({ path, changeType: 'added' }));
+    }
+    try {
+        const stdout = await git(['diff', '--name-status', ...rangeArgs(range)]);
+        return parseGitDiffNameStatus(stdout);
+    }
+    catch (error) {
+        // Don't fall back to listing every file: that would open an issue for every spec
+        throw new Error(`Could not diff ${rangeArgs(range).join(' ')}. The checkout may be too shallow; ` +
+            `try 'fetch-depth: 2' (or 0) on actions/checkout.`, { cause: error });
     }
 }
 /**
@@ -51423,7 +51462,15 @@ async function run() {
         };
         const diffs = await generateDiffs(changedFiles, diffOptions, range);
         // Get context for templates
-        const templateContext = await buildContextFromEnvironment();
+        const templateContext = await buildEventContext({
+            eventName,
+            sha: github_context.sha,
+            ref: github_context.ref,
+            actor: process.env.GITHUB_ACTOR,
+            refName: process.env.GITHUB_REF_NAME,
+            headRef: process.env.GITHUB_HEAD_REF,
+            pullRequest: github_context.payload.pull_request,
+        });
         // Render issues
         const renderOptions = {
             titleTemplate: inputs.issueTitleTemplate,
@@ -51475,6 +51522,9 @@ async function run() {
     }
     catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
+        if (error instanceof Error && error.cause) {
+            info(`Cause: ${error.cause}`);
+        }
         setFailed(`Action failed: ${errorMessage}`);
     }
 }
@@ -51505,35 +51555,6 @@ function parseInputs() {
         dryRun: getBooleanInput('dry-run'),
         githubToken: getInput('github-token') || process.env.GITHUB_TOKEN || '',
     };
-}
-async function buildContextFromEnvironment() {
-    const context = {
-        commit_sha: github_context.sha,
-        commit_sha_short: github_context.sha.substring(0, 7),
-        branch: process.env.GITHUB_REF_NAME || github_context.ref.replace('refs/heads/', ''),
-    };
-    // Get commit information
-    try {
-        const commitMessage = await git(['log', '-1', '--format=%s']);
-        context.commit_message = commitMessage.trim();
-        const commitDate = await git(['log', '-1', '--format=%ci']);
-        context.commit_date = commitDate.trim();
-        const authorName = await git(['log', '-1', '--format=%an']);
-        // Try to get GitHub username from the commit, fall back to author name
-        context.author = process.env.GITHUB_ACTOR || authorName.trim();
-    }
-    catch (error) {
-        core_debug(`Could not get commit info: ${error}`);
-    }
-    // Get PR information if this is a pull request
-    if (github_context.eventName === 'pull_request') {
-        const prNumber = github_context.payload.pull_request?.number;
-        if (prNumber) {
-            context.pr_number = prNumber.toString();
-            context.pr_title = github_context.payload.pull_request?.title || '';
-        }
-    }
-    return context;
 }
 function setEmptyOutputs() {
     setOutput('issues-created', '[]');

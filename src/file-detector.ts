@@ -63,25 +63,25 @@ export async function detectChangedFiles(
  * commit), every tracked file is treated as added.
  */
 async function getChangedFilesFromGit(range: DiffRange | null): Promise<ChangedFile[]> {
-  const diffArgs = range
-    ? ['diff', '--name-status', ...rangeArgs(range)]
-    : null;
-
-  try {
-    if (!diffArgs) {
-      throw new Error('No base commit to compare against');
-    }
-    const stdout = await git(diffArgs);
-    return parseGitDiffNameStatus(stdout);
-  } catch (error) {
-    // If there's no parent commit (initial commit), get all files
-    core.debug(`Diff command failed, trying to list all files: ${error}`);
+  if (!range) {
     const stdout = await git(['ls-files']);
     return stdout
       .trim()
       .split('\n')
       .filter(line => line.length > 0)
       .map(path => ({ path, changeType: 'added' as const }));
+  }
+
+  try {
+    const stdout = await git(['diff', '--name-status', ...rangeArgs(range)]);
+    return parseGitDiffNameStatus(stdout);
+  } catch (error) {
+    // Don't fall back to listing every file: that would open an issue for every spec
+    throw new Error(
+      `Could not diff ${rangeArgs(range).join(' ')}. The checkout may be too shallow; ` +
+      `try 'fetch-depth: 2' (or 0) on actions/checkout.`,
+      { cause: error }
+    );
   }
 }
 
