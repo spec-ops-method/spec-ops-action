@@ -2,7 +2,6 @@ import * as core from '@actions/core';
 import * as fs from 'fs';
 import * as path from 'path';
 import Handlebars from 'handlebars';
-import { ChangedFile } from './file-detector';
 import { FileDiff, formatDiffAsCodeBlock } from './diff-generator';
 
 export interface TemplateContext {
