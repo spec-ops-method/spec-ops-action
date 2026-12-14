@@ -1,13 +1,18 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import { buildEventContext } from './context';
 import { detectChangedFiles, parsePatterns, FileDetectorOptions } from './file-detector';
 import { generateDiffs, DiffOptions } from './diff-generator';
-import { renderIssue, RenderOptions, TemplateContext } from './template-renderer';
-import { createIssues, resolveMilestone, parseCommaSeparatedList, IssueOptions } from './issue-creator';
-
-const execAsync = promisify(exec);
+import { resolveDiffRange } from './diff-range';
+import { renderIssue, RenderOptions } from './template-renderer';
+import {
+  createIssues,
+  resolveMilestone,
+  parseCommaSeparatedList,
+  IssueOptions,
+  OnExistingIssue,
+  ON_EXISTING_ISSUE_VALUES,
+} from './issue-creator';
 
 interface ActionInputs {
   // File detection
@@ -25,7 +30,6 @@ interface ActionInputs {
   includeFileLink: boolean;
   includeCommitLink: boolean;
   includePrLink: boolean;
-  sanitizeDiff: boolean;
   
   // Issue metadata
   labels: string;
@@ -35,6 +39,7 @@ interface ActionInputs {
   // Behavior
   createOnNewFiles: boolean;
   createOnDeletedFiles: boolean;
+  onExistingIssue: OnExistingIssue;
   dryRun: boolean;
   githubToken: string;
 }
@@ -77,8 +82,18 @@ async function run(): Promise<void> {
       createOnDeletedFiles: inputs.createOnDeletedFiles,
     };
 
+    const range = await resolveDiffRange({
+      eventName,
+      payload: { before: github.context.payload.before, after: github.context.payload.after },
+      sha: github.context.sha,
+      baseRef: process.env.GITHUB_BASE_REF,
+    });
+    core.info(range
+      ? `🔀 Comparing ${range.base}${range.mergeBase ? '...' : '..'}${range.head}`
+      : '🔀 No base commit found; treating all tracked files as added');
+
     // Detect changed specification files
-    const changedFiles = await detectChangedFiles(fileDetectorOptions);
+    const changedFiles = await detectChangedFiles(fileDetectorOptions, range);
     
     if (changedFiles.length === 0) {
       core.info('📭 No specification files changed. Nothing to do.');
@@ -99,10 +114,18 @@ async function run(): Promise<void> {
       maxLines: inputs.maxDiffLines,
     };
     
-    const diffs = await generateDiffs(changedFiles, diffOptions);
+    const diffs = await generateDiffs(changedFiles, diffOptions, range);
 
     // Get context for templates
-    const templateContext = await buildContextFromEnvironment();
+    const templateContext = await buildEventContext({
+      eventName,
+      sha: github.context.sha,
+      ref: github.context.ref,
+      actor: process.env.GITHUB_ACTOR,
+      refName: process.env.GITHUB_REF_NAME,
+      headRef: process.env.GITHUB_HEAD_REF,
+      pullRequest: github.context.payload.pull_request,
+    });
 
     // Render issues
     const renderOptions: RenderOptions = {
@@ -112,7 +135,6 @@ async function run(): Promise<void> {
       includeFileLink: inputs.includeFileLink,
       includeCommitLink: inputs.includeCommitLink,
       includePrLink: inputs.includePrLink,
-      sanitizeDiff: inputs.sanitizeDiff,
     };
 
     const issuesToCreate = diffs.map(fileDiff => ({
@@ -120,56 +142,67 @@ async function run(): Promise<void> {
       filePath: fileDiff.file.path,
     }));
 
-    // Resolve milestone if provided
-    const milestoneNumber = inputs.milestone
-      ? await resolveMilestone(inputs.githubToken, inputs.milestone)
-      : undefined;
+    const octokit = github.getOctokit(inputs.githubToken);
+    const milestoneNumber = await resolveMilestone(octokit, github.context.repo, inputs.milestone);
 
     // Create issues
     const issueOptions: IssueOptions = {
       labels: parseCommaSeparatedList(inputs.labels),
       assignees: parseCommaSeparatedList(inputs.assignees),
       milestone: milestoneNumber,
+      onExistingIssue: inputs.onExistingIssue,
     };
 
     const results = await createIssues(
-      inputs.githubToken,
+      octokit,
+      github.context.repo,
       issuesToCreate,
       issueOptions,
       inputs.dryRun
     );
 
     // Process results
-    const successfulIssues = results.filter(r => r.success && r.issue);
+    const issueNumbers = (action: string) =>
+      results.filter(r => r.success && r.action === action).map(r => r.issue!.number);
+    const created = issueNumbers('created');
+    const updated = issueNumbers('commented');
+    const skipped = issueNumbers('skipped');
     const failedIssues = results.filter(r => !r.success);
 
     // Set outputs
-    const issueNumbers = successfulIssues.map(r => r.issue!.number);
-    core.setOutput('issues-created', JSON.stringify(issueNumbers));
-    core.setOutput('issues-count', successfulIssues.length.toString());
+    core.setOutput('issues-created', JSON.stringify(created));
+    core.setOutput('issues-count', created.length.toString());
+    core.setOutput('issues-updated', JSON.stringify(updated));
 
     // Summary
     core.info('');
     core.info('📊 Summary:');
     core.info(`   Files detected: ${changedFiles.length}`);
-    core.info(`   Issues created: ${successfulIssues.length}`);
+    core.info(`   Issues created: ${created.length}`);
+    core.info(`   Existing issues commented on: ${updated.length}`);
+    if (skipped.length > 0) {
+      core.info(`   Skipped (already tracked): ${skipped.length}`);
+    }
     
     if (failedIssues.length > 0) {
-      core.warning(`   Failed to create: ${failedIssues.length}`);
+      core.warning(`   Failed: ${failedIssues.length}`);
       failedIssues.forEach(f => core.warning(`      - ${f.filePath}: ${f.error}`));
     }
 
     if (inputs.dryRun) {
-      core.info('   (Dry run mode - no actual issues were created)');
+      core.info('   (Dry run mode - no issues were actually created or commented on)');
     }
 
-    // Fail if all issues failed to create
-    if (successfulIssues.length === 0 && changedFiles.length > 0 && !inputs.dryRun) {
-      core.setFailed('Failed to create any issues. Check the logs for details.');
+    // Fail if every file failed
+    if (failedIssues.length === results.length && results.length > 0 && !inputs.dryRun) {
+      core.setFailed('Failed to create or update any issues. Check the logs for details.');
     }
 
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    if (error instanceof Error && error.cause) {
+      core.info(`Cause: ${error.cause}`);
+    }
     core.setFailed(`Action failed: ${errorMessage}`);
   }
 }
@@ -191,7 +224,6 @@ function parseInputs(): ActionInputs {
     includeFileLink: core.getBooleanInput('include-file-link'),
     includeCommitLink: core.getBooleanInput('include-commit-link'),
     includePrLink: core.getBooleanInput('include-pr-link'),
-    sanitizeDiff: core.getBooleanInput('sanitize-diff'),
     
     // Issue metadata
     labels: core.getInput('labels') || 'spec-change',
@@ -201,48 +233,26 @@ function parseInputs(): ActionInputs {
     // Behavior
     createOnNewFiles: core.getBooleanInput('create-on-new-files'),
     createOnDeletedFiles: core.getBooleanInput('create-on-deleted-files'),
+    onExistingIssue: parseOnExistingIssue(core.getInput('on-existing-issue')),
     dryRun: core.getBooleanInput('dry-run'),
     githubToken: core.getInput('github-token') || process.env.GITHUB_TOKEN || '',
   };
 }
 
-async function buildContextFromEnvironment(): Promise<Partial<TemplateContext>> {
-  const context: Partial<TemplateContext> = {
-    commit_sha: github.context.sha,
-    commit_sha_short: github.context.sha.substring(0, 7),
-    branch: process.env.GITHUB_REF_NAME || github.context.ref.replace('refs/heads/', ''),
-  };
-
-  // Get commit information
-  try {
-    const { stdout: commitMessage } = await execAsync('git log -1 --format=%s');
-    context.commit_message = commitMessage.trim();
-    
-    const { stdout: commitDate } = await execAsync('git log -1 --format=%ci');
-    context.commit_date = commitDate.trim();
-    
-    const { stdout: authorName } = await execAsync('git log -1 --format=%an');
-    // Try to get GitHub username from the commit, fall back to author name
-    context.author = process.env.GITHUB_ACTOR || authorName.trim();
-  } catch (error) {
-    core.debug(`Could not get commit info: ${error}`);
+function parseOnExistingIssue(value: string): OnExistingIssue {
+  const normalized = (value || 'comment').trim().toLowerCase();
+  if (!(ON_EXISTING_ISSUE_VALUES as readonly string[]).includes(normalized)) {
+    throw new Error(
+      `Invalid on-existing-issue '${value}'. Expected one of: ${ON_EXISTING_ISSUE_VALUES.join(', ')}`
+    );
   }
-
-  // Get PR information if this is a pull request
-  if (github.context.eventName === 'pull_request') {
-    const prNumber = github.context.payload.pull_request?.number;
-    if (prNumber) {
-      context.pr_number = prNumber.toString();
-      context.pr_title = github.context.payload.pull_request?.title || '';
-    }
-  }
-
-  return context;
+  return normalized as OnExistingIssue;
 }
 
 function setEmptyOutputs(): void {
   core.setOutput('issues-created', '[]');
   core.setOutput('issues-count', '0');
+  core.setOutput('issues-updated', '[]');
   core.setOutput('files-detected', '[]');
   core.setOutput('files-count', '0');
 }

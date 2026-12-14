@@ -1,9 +1,7 @@
 import * as core from '@actions/core';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import micromatch from 'micromatch';
-
-const execAsync = promisify(exec);
+import { git } from './git';
+import { DiffRange, rangeArgs } from './diff-range';
 
 export interface ChangedFile {
   path: string;
@@ -23,12 +21,13 @@ export interface FileDetectorOptions {
  * Detects which specification files have changed in the current commit or PR
  */
 export async function detectChangedFiles(
-  options: FileDetectorOptions
+  options: FileDetectorOptions,
+  range: DiffRange | null
 ): Promise<ChangedFile[]> {
   const { patterns, excludePatterns, caseSensitive, createOnNewFiles, createOnDeletedFiles } = options;
 
   // Get the list of changed files from git
-  const changedFiles = await getChangedFilesFromGit();
+  const changedFiles = await getChangedFilesFromGit(range);
   
   core.debug(`Found ${changedFiles.length} changed files in git`);
   changedFiles.forEach(f => core.debug(`  ${f.changeType}: ${f.path}`));
@@ -60,44 +59,29 @@ export async function detectChangedFiles(
 }
 
 /**
- * Gets the list of changed files from git based on the event context
+ * Gets the list of changed files in the given range. With no range (initial
+ * commit), every tracked file is treated as added.
  */
-async function getChangedFilesFromGit(): Promise<ChangedFile[]> {
-  const eventName = process.env.GITHUB_EVENT_NAME;
-  const baseSha = process.env.GITHUB_BASE_REF 
-    ? `origin/${process.env.GITHUB_BASE_REF}` 
-    : 'HEAD~1';
-  
-  let diffCommand: string;
-  
-  if (eventName === 'pull_request') {
-    // For PRs, diff against the base branch
-    // First fetch the base ref to ensure we have it
-    try {
-      await execAsync(`git fetch origin ${process.env.GITHUB_BASE_REF} --depth=1`);
-    } catch (error) {
-      core.debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
-    }
-    diffCommand = `git diff --name-status ${baseSha}...HEAD`;
-  } else {
-    // For push events, diff against the parent commit
-    diffCommand = 'git diff --name-status HEAD~1 HEAD';
-  }
-
-  core.debug(`Running: ${diffCommand}`);
-
-  try {
-    const { stdout } = await execAsync(diffCommand);
-    return parseGitDiffNameStatus(stdout);
-  } catch (error) {
-    // If there's no parent commit (initial commit), get all files
-    core.debug(`Diff command failed, trying to list all files: ${error}`);
-    const { stdout } = await execAsync('git ls-files');
+async function getChangedFilesFromGit(range: DiffRange | null): Promise<ChangedFile[]> {
+  if (!range) {
+    const stdout = await git(['ls-files']);
     return stdout
       .trim()
       .split('\n')
       .filter(line => line.length > 0)
       .map(path => ({ path, changeType: 'added' as const }));
+  }
+
+  try {
+    const stdout = await git(['diff', '--name-status', ...rangeArgs(range)]);
+    return parseGitDiffNameStatus(stdout);
+  } catch (error) {
+    // Don't fall back to listing every file: that would open an issue for every spec
+    throw new Error(
+      `Could not diff ${rangeArgs(range).join(' ')}. The checkout may be too shallow; ` +
+      `try 'fetch-depth: 2' (or 0) on actions/checkout.`,
+      { cause: error }
+    );
   }
 }
 

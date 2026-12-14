@@ -1,9 +1,9 @@
 import * as core from '@actions/core';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { ChangedFile } from './file-detector';
+import { git } from './git';
+import { DiffRange, rangeArgs } from './diff-range';
 
-const execAsync = promisify(exec);
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 export interface DiffOptions {
   contextLines: number;
@@ -22,12 +22,13 @@ export interface FileDiff {
  */
 export async function generateDiffs(
   files: ChangedFile[],
-  options: DiffOptions
+  options: DiffOptions,
+  range: DiffRange | null
 ): Promise<FileDiff[]> {
   const diffs: FileDiff[] = [];
 
   for (const file of files) {
-    const diff = await generateDiffForFile(file, options);
+    const diff = await generateDiffForFile(file, options, range);
     diffs.push(diff);
   }
 
@@ -39,31 +40,19 @@ export async function generateDiffs(
  */
 async function generateDiffForFile(
   file: ChangedFile,
-  options: DiffOptions
+  options: DiffOptions,
+  range: DiffRange | null
 ): Promise<FileDiff> {
   const { contextLines, maxLines } = options;
   
   try {
-    let diffCommand: string;
-    const baseSha = getBaseSha();
+    const paths = file.changeType === 'renamed' && file.previousPath
+      ? [file.previousPath, file.path]
+      : [file.path];
 
-    if (file.changeType === 'deleted') {
-      // For deleted files, show the content that was removed
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-    } else if (file.changeType === 'added') {
-      // For new files, show the entire content as added
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-    } else if (file.changeType === 'renamed' && file.previousPath) {
-      // For renamed files, diff between old and new paths
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.previousPath}" "${file.path}"`;
-    } else {
-      // For modified files
-      diffCommand = `git diff -U${contextLines} ${baseSha} HEAD -- "${file.path}"`;
-    }
-
-    core.debug(`Running: ${diffCommand}`);
-    
-    const { stdout } = await execAsync(diffCommand, { maxBuffer: 10 * 1024 * 1024 });
+    // With no base commit, diff against the empty tree so the whole file shows as added
+    const revs = range ? rangeArgs(range) : [EMPTY_TREE, 'HEAD'];
+    const stdout = await git(['diff', `-U${contextLines}`, ...revs, '--', ...paths]);
     
     return processDiffOutput(file, stdout, maxLines);
   } catch (error) {
@@ -75,20 +64,6 @@ async function generateDiffForFile(
       lineCount: 0,
     };
   }
-}
-
-/**
- * Determines the base SHA for diff comparisons
- */
-function getBaseSha(): string {
-  const eventName = process.env.GITHUB_EVENT_NAME;
-  
-  if (eventName === 'pull_request') {
-    const baseRef = process.env.GITHUB_BASE_REF;
-    return baseRef ? `origin/${baseRef}` : 'HEAD~1';
-  }
-  
-  return 'HEAD~1';
 }
 
 /**
@@ -126,11 +101,14 @@ function processDiffOutput(
 }
 
 /**
- * Formats a diff as a markdown code block
+ * Formats a diff as a markdown code block. The fence is made longer than any
+ * backtick run in the diff so the content can't close the block early.
  */
 export function formatDiffAsCodeBlock(diff: string): string {
   if (!diff || diff.trim().length === 0) {
     return '```\nNo changes detected.\n```';
   }
-  return '```diff\n' + diff + '\n```';
+  const longestRun = Math.max(0, ...(diff.match(/`+/g) ?? []).map(run => run.length));
+  const fence = '`'.repeat(Math.max(3, longestRun + 1));
+  return `${fence}diff\n${diff}\n${fence}`;
 }

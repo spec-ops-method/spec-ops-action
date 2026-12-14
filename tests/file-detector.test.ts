@@ -1,3 +1,4 @@
+import { describe, it, expect } from 'vitest';
 import { parsePatterns } from '../src/file-detector';
 
 describe('file-detector', () => {

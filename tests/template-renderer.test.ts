@@ -1,4 +1,5 @@
-import { renderIssue, getDefaultTemplate, RenderOptions, TemplateContext } from '../src/template-renderer';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { renderIssue, getDefaultTemplate, isInsideDirectory, RenderOptions, TemplateContext } from '../src/template-renderer';
 import { FileDiff } from '../src/diff-generator';
 import { ChangedFile } from '../src/file-detector';
 
@@ -22,7 +23,6 @@ describe('template-renderer', () => {
     includeFileLink: true,
     includeCommitLink: true,
     includePrLink: true,
-    sanitizeDiff: true,
   };
 
   const mockContext: Partial<TemplateContext> = {
@@ -60,6 +60,15 @@ describe('template-renderer', () => {
       };
       const result = renderIssue(mockFileDiff, options, mockContext);
       expect(result.title).toBe('[SPEC] api-specification.md - modified');
+    });
+
+    it('treats an inline template containing a URL as inline, not a file path', () => {
+      const options = {
+        ...defaultRenderOptions,
+        bodyTemplate: 'See https://example.com/specs for {{ filename }}',
+      };
+      const result = renderIssue(mockFileDiff, options, mockContext);
+      expect(result.body).toBe('See https://example.com/specs for api-specification.md');
     });
 
     it('should include file path in body', () => {
@@ -144,4 +153,19 @@ describe('template-renderer', () => {
       expect(template).toContain('- [ ] Determined if code changes are required');
     });
   });
+
+  describe('isInsideDirectory', () => {
+    it('accepts the directory itself and its descendants', () => {
+      expect(isInsideDirectory('/repo', '/repo')).toBe(true);
+      expect(isInsideDirectory('/repo/.github/t.md', '/repo')).toBe(true);
+      expect(isInsideDirectory('/repo/..notparent.md', '/repo')).toBe(true);
+    });
+
+    it('rejects parents and sibling directories sharing a prefix', () => {
+      expect(isInsideDirectory('/etc/passwd', '/repo')).toBe(false);
+      expect(isInsideDirectory('/', '/repo')).toBe(false);
+      expect(isInsideDirectory('/repo-evil/t.md', '/repo')).toBe(false);
+    });
+  });
 });
+

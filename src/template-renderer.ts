@@ -2,7 +2,6 @@ import * as core from '@actions/core';
 import * as fs from 'fs';
 import * as path from 'path';
 import Handlebars from 'handlebars';
-import { ChangedFile } from './file-detector';
 import { FileDiff, formatDiffAsCodeBlock } from './diff-generator';
 
 export interface TemplateContext {
@@ -44,7 +43,6 @@ export interface RenderOptions {
   includeFileLink: boolean;
   includeCommitLink: boolean;
   includePrLink: boolean;
-  sanitizeDiff: boolean;
 }
 
 export interface RenderedIssue {
@@ -117,9 +115,7 @@ function buildTemplateContext(
   const filename = path.basename(file.path);
   
   // Format diff if included
-  const formattedDiff = options.includeDiff ? formatDiffAsCodeBlock(fileDiff.diff) : '';
-  // When sanitizeDiff=true, render diff as escaped string (no triple braces)
-  const diff = options.sanitizeDiff ? formattedDiff : formattedDiff;
+  const diff = options.includeDiff ? formatDiffAsCodeBlock(fileDiff.diff) : '';
   const diff_raw = options.includeDiff ? fileDiff.diff : '';
   
   // Build file link
@@ -181,17 +177,22 @@ function resolveBodyTemplate(templateInput: string): string {
     return DEFAULT_TEMPLATE;
   }
   
-  // Check if it's a file path
-  if (templateInput.endsWith('.md') || templateInput.includes('/')) {
+  // Anything with Handlebars syntax or multiple lines is an inline template,
+  // even if it contains '/' (e.g. a URL)
+  const looksInline = templateInput.includes('\n') || templateInput.includes('{{');
+  if (!looksInline && (templateInput.endsWith('.md') || templateInput.includes('/'))) {
     try {
-      const templatePath = path.resolve(process.cwd(), templateInput);
-      // Reject absolute paths or paths outside the workspace
       const repoRoot = process.cwd();
-      if (!templatePath.startsWith(repoRoot)) {
+      const templatePath = path.resolve(repoRoot, templateInput);
+      if (!isInsideDirectory(templatePath, repoRoot)) {
         core.warning(`Template path resolves outside repo root: ${templatePath}. Using default template.`);
         return DEFAULT_TEMPLATE;
       }
       if (fs.existsSync(templatePath)) {
+        if (!isInsideDirectory(fs.realpathSync(templatePath), fs.realpathSync(repoRoot))) {
+          core.warning(`Template path links outside repo root: ${templatePath}. Using default template.`);
+          return DEFAULT_TEMPLATE;
+        }
         core.debug(`Loading template from file: ${templatePath}`);
         return fs.readFileSync(templatePath, 'utf-8');
       } else {
@@ -206,6 +207,15 @@ function resolveBodyTemplate(templateInput: string): string {
   
   // Treat as inline template
   return templateInput;
+}
+
+/**
+ * Returns true if target is dir itself or a descendant of it
+ */
+export function isInsideDirectory(target: string, dir: string): boolean {
+  const relative = path.relative(dir, target);
+  return relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 /**
