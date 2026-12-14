@@ -1,9 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'child_process';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { formatDiffAsCodeBlock, generateDiffs } from '../src/diff-generator';
+import { createTempRepo, TempRepo } from './helpers';
 
 describe('diff-generator', () => {
   describe('formatDiffAsCodeBlock', () => {
@@ -41,40 +40,28 @@ describe('diff-generator', () => {
   });
 
   describe('generateDiffs', () => {
-    const originalCwd = process.cwd();
-    let repo: string;
+    let repo: TempRepo;
 
     beforeEach(() => {
-      repo = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-ops-'));
-      process.chdir(repo);
-      const run = (...args: string[]) => execFileSync('git', args, { cwd: repo });
-      run('init', '-q');
-      run('config', 'user.email', 'test@example.com');
-      run('config', 'user.name', 'test');
-      fs.writeFileSync(path.join(repo, 'seed.txt'), 'seed');
-      run('add', '.');
-      run('commit', '-qm', 'seed');
+      repo = createTempRepo();
+      repo.commit({ 'seed.txt': 'seed' });
     });
 
-    afterEach(() => {
-      process.chdir(originalCwd);
-      fs.rmSync(repo, { recursive: true, force: true });
-    });
+    afterEach(() => repo.cleanup());
 
     it('treats shell metacharacters in file paths literally', async () => {
       const name = '$(touch pwned)`touch pwned2`-specification.md';
-      fs.writeFileSync(path.join(repo, name), '# spec');
-      execFileSync('git', ['add', '.'], { cwd: repo });
-      execFileSync('git', ['commit', '-qm', 'add spec'], { cwd: repo });
+      repo.commit({ [name]: '# spec' });
 
       const [result] = await generateDiffs(
         [{ path: name, changeType: 'added' }],
-        { contextLines: 3, maxLines: 500 }
+        { contextLines: 3, maxLines: 500 },
+        { base: 'HEAD~1', head: 'HEAD', mergeBase: false }
       );
 
       expect(result.diff).toContain('+# spec');
-      expect(fs.existsSync(path.join(repo, 'pwned'))).toBe(false);
-      expect(fs.existsSync(path.join(repo, 'pwned2'))).toBe(false);
+      expect(fs.existsSync(path.join(repo.dir, 'pwned'))).toBe(false);
+      expect(fs.existsSync(path.join(repo.dir, 'pwned2'))).toBe(false);
     });
   });
 });

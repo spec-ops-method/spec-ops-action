@@ -41,6 +41,8 @@ jobs:
 ```
 
 > **Note**: The `issues: write` permission is required for the action to create issues.
+>
+> For `push` events the action compares the push's `before` and `after` commits, so every commit in a multi-commit push is covered. If `before` isn't in the shallow checkout, the action fetches it.
 
 ## Security Notes
 

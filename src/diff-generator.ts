@@ -1,6 +1,9 @@
 import * as core from '@actions/core';
 import { ChangedFile } from './file-detector';
 import { git } from './git';
+import { DiffRange, rangeArgs } from './diff-range';
+
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 export interface DiffOptions {
   contextLines: number;
@@ -19,12 +22,13 @@ export interface FileDiff {
  */
 export async function generateDiffs(
   files: ChangedFile[],
-  options: DiffOptions
+  options: DiffOptions,
+  range: DiffRange | null
 ): Promise<FileDiff[]> {
   const diffs: FileDiff[] = [];
 
   for (const file of files) {
-    const diff = await generateDiffForFile(file, options);
+    const diff = await generateDiffForFile(file, options, range);
     diffs.push(diff);
   }
 
@@ -36,17 +40,19 @@ export async function generateDiffs(
  */
 async function generateDiffForFile(
   file: ChangedFile,
-  options: DiffOptions
+  options: DiffOptions,
+  range: DiffRange | null
 ): Promise<FileDiff> {
   const { contextLines, maxLines } = options;
   
   try {
-    const baseSha = getBaseSha();
     const paths = file.changeType === 'renamed' && file.previousPath
       ? [file.previousPath, file.path]
       : [file.path];
 
-    const stdout = await git(['diff', `-U${contextLines}`, baseSha, 'HEAD', '--', ...paths]);
+    // With no base commit, diff against the empty tree so the whole file shows as added
+    const revs = range ? rangeArgs(range) : [EMPTY_TREE, 'HEAD'];
+    const stdout = await git(['diff', `-U${contextLines}`, ...revs, '--', ...paths]);
     
     return processDiffOutput(file, stdout, maxLines);
   } catch (error) {
@@ -58,20 +64,6 @@ async function generateDiffForFile(
       lineCount: 0,
     };
   }
-}
-
-/**
- * Determines the base SHA for diff comparisons
- */
-function getBaseSha(): string {
-  const eventName = process.env.GITHUB_EVENT_NAME;
-  
-  if (eventName === 'pull_request') {
-    const baseRef = process.env.GITHUB_BASE_REF;
-    return baseRef ? `origin/${baseRef}` : 'HEAD~1';
-  }
-  
-  return 'HEAD~1';
 }
 
 /**

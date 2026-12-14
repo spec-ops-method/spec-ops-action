@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import micromatch from 'micromatch';
 import { git } from './git';
+import { DiffRange, rangeArgs } from './diff-range';
 
 export interface ChangedFile {
   path: string;
@@ -20,12 +21,13 @@ export interface FileDetectorOptions {
  * Detects which specification files have changed in the current commit or PR
  */
 export async function detectChangedFiles(
-  options: FileDetectorOptions
+  options: FileDetectorOptions,
+  range: DiffRange | null
 ): Promise<ChangedFile[]> {
   const { patterns, excludePatterns, caseSensitive, createOnNewFiles, createOnDeletedFiles } = options;
 
   // Get the list of changed files from git
-  const changedFiles = await getChangedFilesFromGit();
+  const changedFiles = await getChangedFilesFromGit(range);
   
   core.debug(`Found ${changedFiles.length} changed files in git`);
   changedFiles.forEach(f => core.debug(`  ${f.changeType}: ${f.path}`));
@@ -57,32 +59,18 @@ export async function detectChangedFiles(
 }
 
 /**
- * Gets the list of changed files from git based on the event context
+ * Gets the list of changed files in the given range. With no range (initial
+ * commit), every tracked file is treated as added.
  */
-async function getChangedFilesFromGit(): Promise<ChangedFile[]> {
-  const eventName = process.env.GITHUB_EVENT_NAME;
-  const baseRef = process.env.GITHUB_BASE_REF;
-  const baseSha = baseRef ? `origin/${baseRef}` : 'HEAD~1';
-  
-  let diffArgs: string[];
-  
-  if (eventName === 'pull_request') {
-    // For PRs, diff against the base branch
-    // First fetch the base ref to ensure we have it
-    if (baseRef) {
-      try {
-        await git(['fetch', 'origin', '--depth=1', '--', baseRef]);
-      } catch (error) {
-        core.debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
-      }
-    }
-    diffArgs = ['diff', '--name-status', `${baseSha}...HEAD`];
-  } else {
-    // For push events, diff against the parent commit
-    diffArgs = ['diff', '--name-status', 'HEAD~1', 'HEAD'];
-  }
+async function getChangedFilesFromGit(range: DiffRange | null): Promise<ChangedFile[]> {
+  const diffArgs = range
+    ? ['diff', '--name-status', ...rangeArgs(range)]
+    : null;
 
   try {
+    if (!diffArgs) {
+      throw new Error('No base commit to compare against');
+    }
     const stdout = await git(diffArgs);
     return parseGitDiffNameStatus(stdout);
   } catch (error) {

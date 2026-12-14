@@ -3,6 +3,7 @@ import * as github from '@actions/github';
 import { git } from './git';
 import { detectChangedFiles, parsePatterns, FileDetectorOptions } from './file-detector';
 import { generateDiffs, DiffOptions } from './diff-generator';
+import { resolveDiffRange } from './diff-range';
 import { renderIssue, RenderOptions, TemplateContext } from './template-renderer';
 import { createIssues, resolveMilestone, parseCommaSeparatedList, IssueOptions } from './issue-creator';
 
@@ -74,8 +75,18 @@ async function run(): Promise<void> {
       createOnDeletedFiles: inputs.createOnDeletedFiles,
     };
 
+    const range = await resolveDiffRange({
+      eventName,
+      payload: { before: github.context.payload.before, after: github.context.payload.after },
+      sha: github.context.sha,
+      baseRef: process.env.GITHUB_BASE_REF,
+    });
+    core.info(range
+      ? `🔀 Comparing ${range.base}${range.mergeBase ? '...' : '..'}${range.head}`
+      : '🔀 No base commit found; treating all tracked files as added');
+
     // Detect changed specification files
-    const changedFiles = await detectChangedFiles(fileDetectorOptions);
+    const changedFiles = await detectChangedFiles(fileDetectorOptions, range);
     
     if (changedFiles.length === 0) {
       core.info('📭 No specification files changed. Nothing to do.');
@@ -96,7 +107,7 @@ async function run(): Promise<void> {
       maxLines: inputs.maxDiffLines,
     };
     
-    const diffs = await generateDiffs(changedFiles, diffOptions);
+    const diffs = await generateDiffs(changedFiles, diffOptions, range);
 
     // Get context for templates
     const templateContext = await buildContextFromEnvironment();

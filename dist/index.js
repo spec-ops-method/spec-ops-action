@@ -50793,17 +50793,78 @@ async function git(args) {
 // EXTERNAL MODULE: ./node_modules/micromatch/index.js
 var micromatch = __nccwpck_require__(8785);
 var micromatch_default = /*#__PURE__*/__nccwpck_require__.n(micromatch);
+;// ./src/diff-range.ts
+
+
+const NULL_SHA = /^0+$/;
+/**
+ * Works out which commits to diff for the triggering event. Returns null
+ * when there is no base to compare against (e.g. the repository's first commit).
+ */
+async function resolveDiffRange(ctx) {
+    if (ctx.eventName === 'pull_request' && ctx.baseRef) {
+        try {
+            await git(['fetch', '--depth=1', 'origin', '--', ctx.baseRef]);
+        }
+        catch (error) {
+            core_debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
+        }
+        return { base: `origin/${ctx.baseRef}`, head: 'HEAD', mergeBase: true };
+    }
+    const { before, after } = ctx.payload;
+    if (ctx.eventName === 'push' && before && !NULL_SHA.test(before)) {
+        const head = after || ctx.sha;
+        if (await ensureCommit(before)) {
+            return { base: before, head, mergeBase: false };
+        }
+        warning(`Could not fetch push base ${before}; only the last commit will be checked.`);
+    }
+    // New branch, missing push base, or other events: fall back to the parent commit
+    if (await commitExists('HEAD~1')) {
+        return { base: 'HEAD~1', head: 'HEAD', mergeBase: false };
+    }
+    return null;
+}
+/**
+ * Formats the range for `git diff`
+ */
+function rangeArgs(range) {
+    return range.mergeBase ? [`${range.base}...${range.head}`] : [range.base, range.head];
+}
+async function ensureCommit(sha) {
+    if (await commitExists(sha)) {
+        return true;
+    }
+    try {
+        await git(['fetch', '--depth=1', 'origin', '--', sha]);
+    }
+    catch (error) {
+        core_debug(`Could not fetch ${sha}: ${error}`);
+    }
+    return commitExists(sha);
+}
+async function commitExists(rev) {
+    try {
+        await git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
 ;// ./src/file-detector.ts
+
 
 
 
 /**
  * Detects which specification files have changed in the current commit or PR
  */
-async function detectChangedFiles(options) {
+async function detectChangedFiles(options, range) {
     const { patterns, excludePatterns, caseSensitive, createOnNewFiles, createOnDeletedFiles } = options;
     // Get the list of changed files from git
-    const changedFiles = await getChangedFilesFromGit();
+    const changedFiles = await getChangedFilesFromGit(range);
     core_debug(`Found ${changedFiles.length} changed files in git`);
     changedFiles.forEach(f => core_debug(`  ${f.changeType}: ${f.path}`));
     // Filter files based on patterns
@@ -50824,31 +50885,17 @@ async function detectChangedFiles(options) {
     return filteredFiles;
 }
 /**
- * Gets the list of changed files from git based on the event context
+ * Gets the list of changed files in the given range. With no range (initial
+ * commit), every tracked file is treated as added.
  */
-async function getChangedFilesFromGit() {
-    const eventName = process.env.GITHUB_EVENT_NAME;
-    const baseRef = process.env.GITHUB_BASE_REF;
-    const baseSha = baseRef ? `origin/${baseRef}` : 'HEAD~1';
-    let diffArgs;
-    if (eventName === 'pull_request') {
-        // For PRs, diff against the base branch
-        // First fetch the base ref to ensure we have it
-        if (baseRef) {
-            try {
-                await git(['fetch', 'origin', '--depth=1', '--', baseRef]);
-            }
-            catch (error) {
-                core_debug(`Could not fetch base ref, continuing with existing refs: ${error}`);
-            }
-        }
-        diffArgs = ['diff', '--name-status', `${baseSha}...HEAD`];
-    }
-    else {
-        // For push events, diff against the parent commit
-        diffArgs = ['diff', '--name-status', 'HEAD~1', 'HEAD'];
-    }
+async function getChangedFilesFromGit(range) {
+    const diffArgs = range
+        ? ['diff', '--name-status', ...rangeArgs(range)]
+        : null;
     try {
+        if (!diffArgs) {
+            throw new Error('No base commit to compare against');
+        }
         const stdout = await git(diffArgs);
         return parseGitDiffNameStatus(stdout);
     }
@@ -50946,13 +50993,15 @@ function parsePatterns(singlePattern, multiPattern) {
 ;// ./src/diff-generator.ts
 
 
+
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 /**
  * Generates git diffs for the specified changed files
  */
-async function generateDiffs(files, options) {
+async function generateDiffs(files, options, range) {
     const diffs = [];
     for (const file of files) {
-        const diff = await generateDiffForFile(file, options);
+        const diff = await generateDiffForFile(file, options, range);
         diffs.push(diff);
     }
     return diffs;
@@ -50960,14 +51009,15 @@ async function generateDiffs(files, options) {
 /**
  * Generates a diff for a single file
  */
-async function generateDiffForFile(file, options) {
+async function generateDiffForFile(file, options, range) {
     const { contextLines, maxLines } = options;
     try {
-        const baseSha = getBaseSha();
         const paths = file.changeType === 'renamed' && file.previousPath
             ? [file.previousPath, file.path]
             : [file.path];
-        const stdout = await git(['diff', `-U${contextLines}`, baseSha, 'HEAD', '--', ...paths]);
+        // With no base commit, diff against the empty tree so the whole file shows as added
+        const revs = range ? rangeArgs(range) : [EMPTY_TREE, 'HEAD'];
+        const stdout = await git(['diff', `-U${contextLines}`, ...revs, '--', ...paths]);
         return processDiffOutput(file, stdout, maxLines);
     }
     catch (error) {
@@ -50979,17 +51029,6 @@ async function generateDiffForFile(file, options) {
             lineCount: 0,
         };
     }
-}
-/**
- * Determines the base SHA for diff comparisons
- */
-function getBaseSha() {
-    const eventName = process.env.GITHUB_EVENT_NAME;
-    if (eventName === 'pull_request') {
-        const baseRef = process.env.GITHUB_BASE_REF;
-        return baseRef ? `origin/${baseRef}` : 'HEAD~1';
-    }
-    return 'HEAD~1';
 }
 /**
  * Processes diff output, handling truncation if needed
@@ -51324,6 +51363,7 @@ function parseCommaSeparatedList(input) {
 
 
 
+
 async function run() {
     try {
         // Validate event type
@@ -51355,8 +51395,17 @@ async function run() {
             createOnNewFiles: inputs.createOnNewFiles,
             createOnDeletedFiles: inputs.createOnDeletedFiles,
         };
+        const range = await resolveDiffRange({
+            eventName,
+            payload: { before: github_context.payload.before, after: github_context.payload.after },
+            sha: github_context.sha,
+            baseRef: process.env.GITHUB_BASE_REF,
+        });
+        info(range
+            ? `🔀 Comparing ${range.base}${range.mergeBase ? '...' : '..'}${range.head}`
+            : '🔀 No base commit found; treating all tracked files as added');
         // Detect changed specification files
-        const changedFiles = await detectChangedFiles(fileDetectorOptions);
+        const changedFiles = await detectChangedFiles(fileDetectorOptions, range);
         if (changedFiles.length === 0) {
             info('📭 No specification files changed. Nothing to do.');
             setEmptyOutputs();
@@ -51372,7 +51421,7 @@ async function run() {
             contextLines: inputs.diffContextLines,
             maxLines: inputs.maxDiffLines,
         };
-        const diffs = await generateDiffs(changedFiles, diffOptions);
+        const diffs = await generateDiffs(changedFiles, diffOptions, range);
         // Get context for templates
         const templateContext = await buildContextFromEnvironment();
         // Render issues
