@@ -192,35 +192,32 @@ function logDryRunIssue(rendered: RenderedIssue, filePath: string, options: Issu
 }
 
 /**
- * Resolves a milestone name to its number
+ * Resolves a milestone input to its number. All-digit input is treated as a
+ * milestone number; anything else (e.g. "2025 Q1") is looked up by title.
  */
 export async function resolveMilestone(
-  token: string,
+  octokit: Octokit,
+  repoRef: RepoRef,
   milestoneInput: string
 ): Promise<number | undefined> {
-  if (!milestoneInput) {
+  const input = milestoneInput.trim();
+  if (!input) {
     return undefined;
   }
 
-  // If it's already a number, use it directly
-  const milestoneNumber = parseInt(milestoneInput, 10);
-  if (!isNaN(milestoneNumber)) {
-    return milestoneNumber;
+  if (/^\d+$/.test(input)) {
+    return parseInt(input, 10);
   }
 
-  // Otherwise, look up by name
   try {
-    const octokit = github.getOctokit(token);
-    const { owner, repo } = github.context.repo;
-
-    const { data: milestones } = await octokit.rest.issues.listMilestones({
-      owner,
-      repo,
+    const milestones = await octokit.paginate(octokit.rest.issues.listMilestones, {
+      ...repoRef,
       state: 'open',
+      per_page: 100,
     });
 
     const milestone = milestones.find(
-      m => m.title.toLowerCase() === milestoneInput.toLowerCase()
+      m => m.title.toLowerCase() === input.toLowerCase()
     );
 
     if (milestone) {

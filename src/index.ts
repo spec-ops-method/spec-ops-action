@@ -142,10 +142,8 @@ async function run(): Promise<void> {
       filePath: fileDiff.file.path,
     }));
 
-    // Resolve milestone if provided
-    const milestoneNumber = inputs.milestone
-      ? await resolveMilestone(inputs.githubToken, inputs.milestone)
-      : undefined;
+    const octokit = github.getOctokit(inputs.githubToken);
+    const milestoneNumber = await resolveMilestone(octokit, github.context.repo, inputs.milestone);
 
     // Create issues
     const issueOptions: IssueOptions = {
@@ -156,7 +154,7 @@ async function run(): Promise<void> {
     };
 
     const results = await createIssues(
-      github.getOctokit(inputs.githubToken),
+      octokit,
       github.context.repo,
       issuesToCreate,
       issueOptions,

@@ -4,6 +4,7 @@ import {
   findOpenSpecIssues,
   issueMarker,
   parseCommaSeparatedList,
+  resolveMilestone,
   IssueOptions,
   Octokit,
 } from '../src/issue-creator';
@@ -175,6 +176,27 @@ describe('issue-creator', () => {
       expect([...found.entries()].map(([file, issue]) => [file, issue.number])).toEqual([
         ['docs/my spec-->.md', 3],
       ]);
+    });
+  });
+
+  describe('resolveMilestone', () => {
+    const milestoneClient = (titles: string[]) => ({
+      paginate: async () => titles.map((title, i) => ({ title, number: i + 1 })),
+      rest: { issues: { listMilestones: () => undefined } },
+    }) as unknown as Octokit;
+
+    it('treats all-digit input as a milestone number', async () => {
+      expect(await resolveMilestone(milestoneClient([]), repoRef, ' 12 ')).toBe(12);
+    });
+
+    it('looks up names that start with digits by title', async () => {
+      const client = milestoneClient(['v1.0', '2025 Q1']);
+      expect(await resolveMilestone(client, repoRef, '2025 q1')).toBe(2);
+    });
+
+    it('returns undefined for empty input or unknown names', async () => {
+      expect(await resolveMilestone(milestoneClient([]), repoRef, '')).toBeUndefined();
+      expect(await resolveMilestone(milestoneClient(['v1.0']), repoRef, 'v2.0')).toBeUndefined();
     });
   });
 });

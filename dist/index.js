@@ -51273,7 +51273,6 @@ function getDefaultTemplate() {
 
 ;// ./src/issue-creator.ts
 
-
 const ON_EXISTING_ISSUE_VALUES = ['create', 'comment', 'skip'];
 const MARKER_PATTERN = /<!-- spec-ops-action:file=(\S+) -->/;
 /**
@@ -51414,27 +51413,24 @@ function logDryRunIssue(rendered, filePath, options) {
     // Avoid logging body preview to reduce risk of exposing sensitive content
 }
 /**
- * Resolves a milestone name to its number
+ * Resolves a milestone input to its number. All-digit input is treated as a
+ * milestone number; anything else (e.g. "2025 Q1") is looked up by title.
  */
-async function resolveMilestone(token, milestoneInput) {
-    if (!milestoneInput) {
+async function resolveMilestone(octokit, repoRef, milestoneInput) {
+    const input = milestoneInput.trim();
+    if (!input) {
         return undefined;
     }
-    // If it's already a number, use it directly
-    const milestoneNumber = parseInt(milestoneInput, 10);
-    if (!isNaN(milestoneNumber)) {
-        return milestoneNumber;
+    if (/^\d+$/.test(input)) {
+        return parseInt(input, 10);
     }
-    // Otherwise, look up by name
     try {
-        const octokit = getOctokit(token);
-        const { owner, repo } = github_context.repo;
-        const { data: milestones } = await octokit.rest.issues.listMilestones({
-            owner,
-            repo,
+        const milestones = await octokit.paginate(octokit.rest.issues.listMilestones, {
+            ...repoRef,
             state: 'open',
+            per_page: 100,
         });
-        const milestone = milestones.find(m => m.title.toLowerCase() === milestoneInput.toLowerCase());
+        const milestone = milestones.find(m => m.title.toLowerCase() === input.toLowerCase());
         if (milestone) {
             core_debug(`Resolved milestone "${milestoneInput}" to number ${milestone.number}`);
             return milestone.number;
@@ -51549,10 +51545,8 @@ async function run() {
             rendered: renderIssue(fileDiff, renderOptions, templateContext),
             filePath: fileDiff.file.path,
         }));
-        // Resolve milestone if provided
-        const milestoneNumber = inputs.milestone
-            ? await resolveMilestone(inputs.githubToken, inputs.milestone)
-            : undefined;
+        const octokit = getOctokit(inputs.githubToken);
+        const milestoneNumber = await resolveMilestone(octokit, github_context.repo, inputs.milestone);
         // Create issues
         const issueOptions = {
             labels: parseCommaSeparatedList(inputs.labels),
@@ -51560,7 +51554,7 @@ async function run() {
             milestone: milestoneNumber,
             onExistingIssue: inputs.onExistingIssue,
         };
-        const results = await createIssues(getOctokit(inputs.githubToken), github_context.repo, issuesToCreate, issueOptions, inputs.dryRun);
+        const results = await createIssues(octokit, github_context.repo, issuesToCreate, issueOptions, inputs.dryRun);
         // Process results
         const issueNumbers = (action) => results.filter(r => r.success && r.action === action).map(r => r.issue.number);
         const created = issueNumbers('created');
