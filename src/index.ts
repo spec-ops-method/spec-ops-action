@@ -5,7 +5,14 @@ import { detectChangedFiles, parsePatterns, FileDetectorOptions } from './file-d
 import { generateDiffs, DiffOptions } from './diff-generator';
 import { resolveDiffRange } from './diff-range';
 import { renderIssue, RenderOptions } from './template-renderer';
-import { createIssues, resolveMilestone, parseCommaSeparatedList, IssueOptions } from './issue-creator';
+import {
+  createIssues,
+  resolveMilestone,
+  parseCommaSeparatedList,
+  IssueOptions,
+  OnExistingIssue,
+  ON_EXISTING_ISSUE_VALUES,
+} from './issue-creator';
 
 interface ActionInputs {
   // File detection
@@ -32,6 +39,7 @@ interface ActionInputs {
   // Behavior
   createOnNewFiles: boolean;
   createOnDeletedFiles: boolean;
+  onExistingIssue: OnExistingIssue;
   dryRun: boolean;
   githubToken: string;
 }
@@ -144,42 +152,52 @@ async function run(): Promise<void> {
       labels: parseCommaSeparatedList(inputs.labels),
       assignees: parseCommaSeparatedList(inputs.assignees),
       milestone: milestoneNumber,
+      onExistingIssue: inputs.onExistingIssue,
     };
 
     const results = await createIssues(
-      inputs.githubToken,
+      github.getOctokit(inputs.githubToken),
+      github.context.repo,
       issuesToCreate,
       issueOptions,
       inputs.dryRun
     );
 
     // Process results
-    const successfulIssues = results.filter(r => r.success && r.issue);
+    const issueNumbers = (action: string) =>
+      results.filter(r => r.success && r.action === action).map(r => r.issue!.number);
+    const created = issueNumbers('created');
+    const updated = issueNumbers('commented');
+    const skipped = issueNumbers('skipped');
     const failedIssues = results.filter(r => !r.success);
 
     // Set outputs
-    const issueNumbers = successfulIssues.map(r => r.issue!.number);
-    core.setOutput('issues-created', JSON.stringify(issueNumbers));
-    core.setOutput('issues-count', successfulIssues.length.toString());
+    core.setOutput('issues-created', JSON.stringify(created));
+    core.setOutput('issues-count', created.length.toString());
+    core.setOutput('issues-updated', JSON.stringify(updated));
 
     // Summary
     core.info('');
     core.info('📊 Summary:');
     core.info(`   Files detected: ${changedFiles.length}`);
-    core.info(`   Issues created: ${successfulIssues.length}`);
+    core.info(`   Issues created: ${created.length}`);
+    core.info(`   Existing issues commented on: ${updated.length}`);
+    if (skipped.length > 0) {
+      core.info(`   Skipped (already tracked): ${skipped.length}`);
+    }
     
     if (failedIssues.length > 0) {
-      core.warning(`   Failed to create: ${failedIssues.length}`);
+      core.warning(`   Failed: ${failedIssues.length}`);
       failedIssues.forEach(f => core.warning(`      - ${f.filePath}: ${f.error}`));
     }
 
     if (inputs.dryRun) {
-      core.info('   (Dry run mode - no actual issues were created)');
+      core.info('   (Dry run mode - no issues were actually created or commented on)');
     }
 
-    // Fail if all issues failed to create
-    if (successfulIssues.length === 0 && changedFiles.length > 0 && !inputs.dryRun) {
-      core.setFailed('Failed to create any issues. Check the logs for details.');
+    // Fail if every file failed
+    if (failedIssues.length === results.length && results.length > 0 && !inputs.dryRun) {
+      core.setFailed('Failed to create or update any issues. Check the logs for details.');
     }
 
   } catch (error) {
@@ -217,14 +235,26 @@ function parseInputs(): ActionInputs {
     // Behavior
     createOnNewFiles: core.getBooleanInput('create-on-new-files'),
     createOnDeletedFiles: core.getBooleanInput('create-on-deleted-files'),
+    onExistingIssue: parseOnExistingIssue(core.getInput('on-existing-issue')),
     dryRun: core.getBooleanInput('dry-run'),
     githubToken: core.getInput('github-token') || process.env.GITHUB_TOKEN || '',
   };
 }
 
+function parseOnExistingIssue(value: string): OnExistingIssue {
+  const normalized = (value || 'comment').trim().toLowerCase();
+  if (!(ON_EXISTING_ISSUE_VALUES as readonly string[]).includes(normalized)) {
+    throw new Error(
+      `Invalid on-existing-issue '${value}'. Expected one of: ${ON_EXISTING_ISSUE_VALUES.join(', ')}`
+    );
+  }
+  return normalized as OnExistingIssue;
+}
+
 function setEmptyOutputs(): void {
   core.setOutput('issues-created', '[]');
   core.setOutput('issues-count', '0');
+  core.setOutput('issues-updated', '[]');
   core.setOutput('files-detected', '[]');
   core.setOutput('files-count', '0');
 }

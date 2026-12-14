@@ -51274,80 +51274,144 @@ function getDefaultTemplate() {
 ;// ./src/issue-creator.ts
 
 
+const ON_EXISTING_ISSUE_VALUES = ['create', 'comment', 'skip'];
+const MARKER_PATTERN = /<!-- spec-ops-action:file=(\S+) -->/;
 /**
- * Creates GitHub issues for the rendered issues
+ * Hidden marker identifying the spec file an issue tracks. The path is
+ * URI-encoded so it can't contain `-->` or whitespace.
  */
-async function createIssues(token, issues, options, dryRun) {
-    const results = [];
-    if (dryRun) {
-        info('🔍 Dry run mode - no issues will be created');
-        for (const { rendered, filePath } of issues) {
-            info(`\n📄 Would create issue for: ${filePath}`);
-            info(`   Title: ${rendered.title}`);
-            info(`   Labels: ${options.labels.join(', ')}`);
-            if (options.assignees.length > 0) {
-                info(`   Assignees: ${options.assignees.join(', ')}`);
-            }
-            if (options.milestone) {
-                info(`   Milestone: ${options.milestone}`);
-            }
-            // Avoid logging body preview to reduce risk of exposing sensitive content
-            results.push({
-                success: true,
-                filePath,
-                issue: {
-                    number: 0,
-                    url: '(dry run)',
-                    title: rendered.title,
-                },
-            });
-        }
-        return results;
-    }
-    const octokit = getOctokit(token);
-    const { owner, repo } = github_context.repo;
-    for (const { rendered, filePath } of issues) {
+function issueMarker(filePath) {
+    return `<!-- spec-ops-action:file=${encodeURIComponent(filePath)} -->`;
+}
+/**
+ * Finds open issues created by this action, keyed by the spec file they track
+ */
+async function findOpenSpecIssues(octokit, repoRef, labels) {
+    const issues = await octokit.paginate(octokit.rest.issues.listForRepo, {
+        ...repoRef,
+        state: 'open',
+        per_page: 100,
+        ...(labels.length > 0 ? { labels: labels.join(',') } : {}),
+    });
+    const byFile = new Map();
+    // Oldest first, so the earliest matching issue wins
+    for (const issue of [...issues].sort((a, b) => a.number - b.number)) {
+        if (issue.pull_request)
+            continue;
+        const match = issue.body?.match(MARKER_PATTERN);
+        if (!match)
+            continue;
+        let filePath;
         try {
-            info(`Creating issue for: ${filePath}`);
-            const createParams = {
-                owner,
-                repo,
-                title: rendered.title,
-                body: rendered.body,
-                labels: options.labels,
-            };
-            // Add assignees if provided
-            if (options.assignees.length > 0) {
-                createParams.assignees = options.assignees;
+            filePath = decodeURIComponent(match[1]);
+        }
+        catch {
+            continue;
+        }
+        if (!byFile.has(filePath)) {
+            byFile.set(filePath, { number: issue.number, url: issue.html_url, title: issue.title });
+        }
+    }
+    return byFile;
+}
+/**
+ * Creates (or comments on / skips existing) GitHub issues for the rendered issues
+ */
+async function createIssues(octokit, repoRef, issues, options, dryRun) {
+    let existing = new Map();
+    if (options.onExistingIssue !== 'create') {
+        try {
+            existing = await findOpenSpecIssues(octokit, repoRef, options.labels);
+            core_debug(`Found ${existing.size} open issue(s) tracking spec files`);
+        }
+        catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!dryRun) {
+                throw new Error(`Could not check for existing issues: ${message}`, { cause: error });
             }
-            // Add milestone if provided
-            if (options.milestone) {
-                createParams.milestone = options.milestone;
+            warning(`Could not check for existing issues (dry run continues): ${message}`);
+        }
+    }
+    if (dryRun) {
+        info('🔍 Dry run mode - no issues will be created or commented on');
+    }
+    const results = [];
+    for (const { rendered, filePath } of issues) {
+        const match = existing.get(filePath);
+        try {
+            if (match && options.onExistingIssue === 'skip') {
+                info(`⏭️  Skipping ${filePath}: open issue #${match.number} already tracks it`);
+                results.push({ success: true, action: 'skipped', issue: match, filePath });
             }
-            const response = await octokit.rest.issues.create(createParams);
-            const createdIssue = {
-                number: response.data.number,
-                url: response.data.html_url,
-                title: response.data.title,
-            };
-            info(`✅ Created issue #${createdIssue.number}: ${createdIssue.url}`);
-            results.push({
-                success: true,
-                issue: createdIssue,
-                filePath,
-            });
+            else if (match && options.onExistingIssue === 'comment') {
+                if (dryRun) {
+                    info(`\n💬 Would comment on #${match.number} for: ${filePath}`);
+                }
+                else {
+                    await octokit.rest.issues.createComment({
+                        ...repoRef,
+                        issue_number: match.number,
+                        body: `### Specification updated again\n\n${rendered.body}`,
+                    });
+                    info(`💬 Commented on issue #${match.number} for ${filePath}: ${match.url}`);
+                }
+                results.push({ success: true, action: 'commented', issue: match, filePath });
+            }
+            else if (dryRun) {
+                logDryRunIssue(rendered, filePath, options);
+                results.push({
+                    success: true,
+                    action: 'created',
+                    filePath,
+                    issue: { number: 0, url: '(dry run)', title: rendered.title },
+                });
+            }
+            else {
+                results.push({
+                    success: true,
+                    action: 'created',
+                    filePath,
+                    issue: await createIssue(octokit, repoRef, rendered, filePath, options),
+                });
+            }
         }
         catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
-            warning(`❌ Failed to create issue for ${filePath}: ${errorMessage}`);
-            results.push({
-                success: false,
-                error: errorMessage,
-                filePath,
-            });
+            warning(`❌ Failed to process issue for ${filePath}: ${errorMessage}`);
+            results.push({ success: false, error: errorMessage, filePath });
         }
     }
     return results;
+}
+async function createIssue(octokit, repoRef, rendered, filePath, options) {
+    info(`Creating issue for: ${filePath}`);
+    const response = await octokit.rest.issues.create({
+        ...repoRef,
+        title: rendered.title,
+        body: `${rendered.body}\n\n${issueMarker(filePath)}`,
+        labels: options.labels,
+        ...(options.assignees.length > 0 ? { assignees: options.assignees } : {}),
+        ...(options.milestone ? { milestone: options.milestone } : {}),
+    });
+    const createdIssue = {
+        number: response.data.number,
+        url: response.data.html_url,
+        title: response.data.title,
+    };
+    info(`✅ Created issue #${createdIssue.number}: ${createdIssue.url}`);
+    return createdIssue;
+}
+function logDryRunIssue(rendered, filePath, options) {
+    info(`\n📄 Would create issue for: ${filePath}`);
+    info(`   Title: ${rendered.title}`);
+    info(`   Labels: ${options.labels.join(', ')}`);
+    if (options.assignees.length > 0) {
+        info(`   Assignees: ${options.assignees.join(', ')}`);
+    }
+    if (options.milestone) {
+        info(`   Milestone: ${options.milestone}`);
+    }
+    // Avoid logging body preview to reduce risk of exposing sensitive content
 }
 /**
  * Resolves a milestone name to its number
@@ -51494,30 +51558,38 @@ async function run() {
             labels: parseCommaSeparatedList(inputs.labels),
             assignees: parseCommaSeparatedList(inputs.assignees),
             milestone: milestoneNumber,
+            onExistingIssue: inputs.onExistingIssue,
         };
-        const results = await createIssues(inputs.githubToken, issuesToCreate, issueOptions, inputs.dryRun);
+        const results = await createIssues(getOctokit(inputs.githubToken), github_context.repo, issuesToCreate, issueOptions, inputs.dryRun);
         // Process results
-        const successfulIssues = results.filter(r => r.success && r.issue);
+        const issueNumbers = (action) => results.filter(r => r.success && r.action === action).map(r => r.issue.number);
+        const created = issueNumbers('created');
+        const updated = issueNumbers('commented');
+        const skipped = issueNumbers('skipped');
         const failedIssues = results.filter(r => !r.success);
         // Set outputs
-        const issueNumbers = successfulIssues.map(r => r.issue.number);
-        setOutput('issues-created', JSON.stringify(issueNumbers));
-        setOutput('issues-count', successfulIssues.length.toString());
+        setOutput('issues-created', JSON.stringify(created));
+        setOutput('issues-count', created.length.toString());
+        setOutput('issues-updated', JSON.stringify(updated));
         // Summary
         info('');
         info('📊 Summary:');
         info(`   Files detected: ${changedFiles.length}`);
-        info(`   Issues created: ${successfulIssues.length}`);
+        info(`   Issues created: ${created.length}`);
+        info(`   Existing issues commented on: ${updated.length}`);
+        if (skipped.length > 0) {
+            info(`   Skipped (already tracked): ${skipped.length}`);
+        }
         if (failedIssues.length > 0) {
-            warning(`   Failed to create: ${failedIssues.length}`);
+            warning(`   Failed: ${failedIssues.length}`);
             failedIssues.forEach(f => warning(`      - ${f.filePath}: ${f.error}`));
         }
         if (inputs.dryRun) {
-            info('   (Dry run mode - no actual issues were created)');
+            info('   (Dry run mode - no issues were actually created or commented on)');
         }
-        // Fail if all issues failed to create
-        if (successfulIssues.length === 0 && changedFiles.length > 0 && !inputs.dryRun) {
-            setFailed('Failed to create any issues. Check the logs for details.');
+        // Fail if every file failed
+        if (failedIssues.length === results.length && results.length > 0 && !inputs.dryRun) {
+            setFailed('Failed to create or update any issues. Check the logs for details.');
         }
     }
     catch (error) {
@@ -51551,13 +51623,22 @@ function parseInputs() {
         // Behavior
         createOnNewFiles: getBooleanInput('create-on-new-files'),
         createOnDeletedFiles: getBooleanInput('create-on-deleted-files'),
+        onExistingIssue: parseOnExistingIssue(getInput('on-existing-issue')),
         dryRun: getBooleanInput('dry-run'),
         githubToken: getInput('github-token') || process.env.GITHUB_TOKEN || '',
     };
 }
+function parseOnExistingIssue(value) {
+    const normalized = (value || 'comment').trim().toLowerCase();
+    if (!ON_EXISTING_ISSUE_VALUES.includes(normalized)) {
+        throw new Error(`Invalid on-existing-issue '${value}'. Expected one of: ${ON_EXISTING_ISSUE_VALUES.join(', ')}`);
+    }
+    return normalized;
+}
 function setEmptyOutputs() {
     setOutput('issues-created', '[]');
     setOutput('issues-count', '0');
+    setOutput('issues-updated', '[]');
     setOutput('files-detected', '[]');
     setOutput('files-count', '0');
 }

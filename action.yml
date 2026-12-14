@@ -81,6 +81,10 @@ inputs:
     description: 'Create issues when specification files are deleted'
     required: false
     default: 'true'
+  on-existing-issue:
+    description: 'What to do when an open issue created by this action already tracks the changed file: comment (add the new diff as a comment), skip, or create (always open a new issue)'
+    required: false
+    default: 'comment'
   dry-run:
     description: 'Log what would be created without actually creating issues'
     required: false
@@ -95,6 +99,8 @@ outputs:
     description: 'JSON array of issue numbers that were created'
   issues-count:
     description: 'Number of issues created'
+  issues-updated:
+    description: 'JSON array of existing issue numbers that were commented on'
   files-detected:
     description: 'JSON array of specification files that were detected as changed'
   files-count:

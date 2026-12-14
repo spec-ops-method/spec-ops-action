@@ -1,5 +1,64 @@
 import { describe, it, expect } from 'vitest';
-import { parseCommaSeparatedList } from '../src/issue-creator';
+import {
+  createIssues,
+  findOpenSpecIssues,
+  issueMarker,
+  parseCommaSeparatedList,
+  IssueOptions,
+  Octokit,
+} from '../src/issue-creator';
+
+interface FakeIssue {
+  number: number;
+  title?: string;
+  body?: string | null;
+  pull_request?: object;
+}
+
+function fakeOctokit(openIssues: FakeIssue[]) {
+  const calls = {
+    list: [] as Record<string, unknown>[],
+    create: [] as Record<string, unknown>[],
+    comment: [] as Record<string, unknown>[],
+  };
+  let nextNumber = 100;
+  const octokit = {
+    paginate: async (_method: unknown, params: Record<string, unknown>) => {
+      calls.list.push(params);
+      return openIssues.map(i => ({ title: 't', html_url: `https://x/${i.number}`, ...i }));
+    },
+    rest: {
+      issues: {
+        listForRepo: () => undefined,
+        create: async (params: { title: string }) => {
+          calls.create.push(params);
+          const number = nextNumber++;
+          return { data: { number, html_url: `https://x/${number}`, title: params.title } };
+        },
+        createComment: async (params: Record<string, unknown>) => {
+          calls.comment.push(params);
+          return { data: {} };
+        },
+      },
+    },
+  } as unknown as Octokit;
+  return { octokit, calls };
+}
+
+const repoRef = { owner: 'o', repo: 'r' };
+const rendered = (filePath: string) => ({
+  rendered: { title: `Spec: ${filePath}`, body: `diff for ${filePath}` },
+  filePath,
+});
+const options = (onExistingIssue: IssueOptions['onExistingIssue']): IssueOptions => ({
+  labels: ['spec-change'],
+  assignees: [],
+  onExistingIssue,
+});
+const trackedIssue = (number: number, filePath: string): FakeIssue => ({
+  number,
+  body: `body\n\n${issueMarker(filePath)}`,
+});
 
 describe('issue-creator', () => {
   describe('parseCommaSeparatedList', () => {
@@ -43,4 +102,80 @@ describe('issue-creator', () => {
       expect(result).toEqual(['a', 'b', 'c']);
     });
   });
+
+  describe('createIssues', () => {
+    it('creates a new issue with a tracking marker when none is open', async () => {
+      const { octokit, calls } = fakeOctokit([]);
+
+      const [result] = await createIssues(octokit, repoRef, [rendered('docs/a.md')], options('comment'), false);
+
+      expect(result).toMatchObject({ success: true, action: 'created', issue: { number: 100 } });
+      expect(calls.create[0].body).toBe(`diff for docs/a.md\n\n${issueMarker('docs/a.md')}`);
+      expect(calls.list[0]).toMatchObject({ state: 'open', labels: 'spec-change' });
+    });
+
+    it('comments on the open issue that already tracks the file', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/a.md'), trackedIssue(8, 'docs/b.md')]);
+
+      const results = await createIssues(
+        octokit, repoRef, [rendered('docs/a.md'), rendered('docs/c.md')], options('comment'), false
+      );
+
+      expect(results.map(r => [r.action, r.issue?.number])).toEqual([['commented', 7], ['created', 100]]);
+      expect(calls.comment).toEqual([
+        expect.objectContaining({ issue_number: 7, body: expect.stringContaining('diff for docs/a.md') }),
+      ]);
+      expect(calls.create).toHaveLength(1);
+    });
+
+    it('skips files that already have an open issue in skip mode', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/a.md')]);
+
+      const [result] = await createIssues(octokit, repoRef, [rendered('docs/a.md')], options('skip'), false);
+
+      expect(result).toMatchObject({ action: 'skipped', issue: { number: 7 } });
+      expect(calls.comment).toHaveLength(0);
+      expect(calls.create).toHaveLength(0);
+    });
+
+    it('always creates without looking up issues in create mode', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/a.md')]);
+
+      const [result] = await createIssues(octokit, repoRef, [rendered('docs/a.md')], options('create'), false);
+
+      expect(result.action).toBe('created');
+      expect(calls.list).toHaveLength(0);
+    });
+
+    it('makes no changes in dry run mode', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/a.md')]);
+
+      const results = await createIssues(
+        octokit, repoRef, [rendered('docs/a.md'), rendered('docs/b.md')], options('comment'), true
+      );
+
+      expect(results.map(r => r.action)).toEqual(['commented', 'created']);
+      expect(calls.comment).toHaveLength(0);
+      expect(calls.create).toHaveLength(0);
+    });
+  });
+
+  describe('findOpenSpecIssues', () => {
+    it('matches markers on issues only, keeping the oldest issue per file', async () => {
+      const { octokit } = fakeOctokit([
+        trackedIssue(9, 'docs/my spec-->.md'),
+        trackedIssue(3, 'docs/my spec-->.md'),
+        { ...trackedIssue(4, 'docs/a.md'), pull_request: {} },
+        { number: 5, body: 'Specification Change: docs/a.md' },
+        { number: 6, body: null },
+      ]);
+
+      const found = await findOpenSpecIssues(octokit, repoRef, []);
+
+      expect([...found.entries()].map(([file, issue]) => [file, issue.number])).toEqual([
+        ['docs/my spec-->.md', 3],
+      ]);
+    });
+  });
 });
+

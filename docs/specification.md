@@ -249,10 +249,10 @@ jobs:
 
 ### Duplicate Prevention
 
-Consider adding optional duplicate detection:
-- Check if an open issue already exists for the same file with the same label
-- Configuration option: `prevent-duplicates: true/false`
-- If duplicate detected, optionally add a comment to existing issue instead of creating new one
+Before creating an issue, check whether an open issue already tracks the same file:
+- Each created issue includes a hidden marker in its body (`<!-- spec-ops-action:file=<uri-encoded path> -->`); open issues with the configured labels are scanned for it
+- Configuration option: `on-existing-issue: comment | skip | create` (default `comment`)
+- `comment` adds the new rendered body as a comment on the existing issue, `skip` does nothing, `create` always opens a new issue
 
 ### Error Handling
 

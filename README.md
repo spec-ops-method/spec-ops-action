@@ -9,6 +9,7 @@ A GitHub Action that automatically creates issues when specification files are m
 
 - 🔍 **Automatic Detection** - Detects when specification files change in commits or PRs
 - 📝 **One Issue Per File** - Creates discrete, atomic issues for each changed spec
+- ♻️ **No Duplicates** - Comments on the existing open issue when a spec changes again
 - 🎨 **Customizable Templates** - Use Handlebars templates for issue titles and bodies
 - 🏷️ **Flexible Metadata** - Configure labels, assignees, and milestones
 - 🔧 **Highly Configurable** - Customize file patterns, diff settings, and behavior
@@ -90,6 +91,7 @@ jobs:
 |-------|-------------|---------|
 | `create-on-new-files` | Create issues for new spec files | `true` |
 | `create-on-deleted-files` | Create issues for deleted spec files | `true` |
+| `on-existing-issue` | When an open issue already tracks the file: `comment`, `skip`, or `create` (always open a new issue) | `comment` |
 | `dry-run` | Log without creating issues | `false` |
 | `github-token` | GitHub token for API access | `${{ github.token }}` |
 
@@ -99,6 +101,7 @@ jobs:
 |--------|-------------|
 | `issues-created` | JSON array of created issue numbers |
 | `issues-count` | Number of issues created |
+| `issues-updated` | JSON array of existing issue numbers that were commented on |
 | `files-detected` | JSON array of detected spec files |
 | `files-count` | Number of spec files detected |
 
@@ -162,6 +165,16 @@ Then reference it:
 - uses: spec-ops-method/spec-ops-action@v1
   with:
     issue-body-template: '.github/spec-issue-template.md'
+```
+
+### Handling Repeated Changes
+
+By default, if an open issue created by this action already tracks a spec file, a later change to that file (for example, another push to the same PR) adds a comment with the new diff instead of opening a new issue. The action finds these issues using a hidden marker in the issue body, among open issues that have all the configured `labels`. Issues created by versions before this feature don't have the marker, so they aren't matched.
+
+```yaml
+- uses: spec-ops-method/spec-ops-action@v1
+  with:
+    on-existing-issue: 'skip'  # or 'comment' (default) / 'create'
 ```
 
 ### Using Outputs
