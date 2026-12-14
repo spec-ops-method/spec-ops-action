@@ -51167,9 +51167,7 @@ function buildTemplateContext(fileDiff, baseContext, options) {
     // Get filename from path
     const filename = __WEBPACK_EXTERNAL_MODULE_path_basename__(file.path);
     // Format diff if included
-    const formattedDiff = options.includeDiff ? formatDiffAsCodeBlock(fileDiff.diff) : '';
-    // When sanitizeDiff=true, render diff as escaped string (no triple braces)
-    const diff = options.sanitizeDiff ? formattedDiff : formattedDiff;
+    const diff = options.includeDiff ? formatDiffAsCodeBlock(fileDiff.diff) : '';
     const diff_raw = options.includeDiff ? fileDiff.diff : '';
     // Build file link
     const repoUrl = getRepoUrl();
@@ -51482,7 +51480,6 @@ async function run() {
             includeFileLink: inputs.includeFileLink,
             includeCommitLink: inputs.includeCommitLink,
             includePrLink: inputs.includePrLink,
-            sanitizeDiff: inputs.sanitizeDiff,
         };
         const issuesToCreate = diffs.map(fileDiff => ({
             rendered: renderIssue(fileDiff, renderOptions, templateContext),
@@ -51547,7 +51544,6 @@ function parseInputs() {
         includeFileLink: getBooleanInput('include-file-link'),
         includeCommitLink: getBooleanInput('include-commit-link'),
         includePrLink: getBooleanInput('include-pr-link'),
-        sanitizeDiff: getBooleanInput('sanitize-diff'),
         // Issue metadata
         labels: getInput('labels') || 'spec-change',
         assignees: getInput('assignees'),

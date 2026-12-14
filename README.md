@@ -49,7 +49,7 @@ jobs:
 - Use the `pull_request` event (not `pull_request_target`) to avoid elevated permissions on forked PRs.
 - Configure minimal permissions: `issues: write`, `contents: read`.
 - Consider adjusting `max-diff-lines` to limit large diffs from being posted.
-- By default, diff content is rendered inside fenced code blocks. If needed, set `sanitize-diff: 'true'` (default) to avoid rendering raw HTML.
+- The `{{{ diff }}}` variable is always wrapped in a code fence longer than any backtick run in the diff, so spec content can't render as markdown/HTML or trigger @-mentions. In custom templates, prefer `{{ diff_raw }}` (double braces, HTML-escaped) over `{{{ diff_raw }}}`. The `sanitize-diff` input is deprecated and has no effect.
 - Custom templates must be located inside the repository path; paths resolving outside the workspace are rejected.
 
 ## Configuration

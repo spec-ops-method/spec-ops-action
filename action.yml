@@ -56,9 +56,9 @@ inputs:
     required: false
     default: 'true'
   sanitize-diff:
-    description: 'Escape/sanitize diff content to avoid rendering raw HTML/markdown'
+    description: 'Deprecated, no effect. Diffs are always fenced so their content cannot render as markdown/HTML.'
     required: false
-    default: 'true'
+    deprecationMessage: 'sanitize-diff has no effect: the diff variable is always safely fenced. Remove this input.'
 
   # Issue Metadata
   labels:

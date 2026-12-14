@@ -43,7 +43,6 @@ export interface RenderOptions {
   includeFileLink: boolean;
   includeCommitLink: boolean;
   includePrLink: boolean;
-  sanitizeDiff: boolean;
 }
 
 export interface RenderedIssue {
@@ -116,9 +115,7 @@ function buildTemplateContext(
   const filename = path.basename(file.path);
   
   // Format diff if included
-  const formattedDiff = options.includeDiff ? formatDiffAsCodeBlock(fileDiff.diff) : '';
-  // When sanitizeDiff=true, render diff as escaped string (no triple braces)
-  const diff = options.sanitizeDiff ? formattedDiff : formattedDiff;
+  const diff = options.includeDiff ? formatDiffAsCodeBlock(fileDiff.diff) : '';
   const diff_raw = options.includeDiff ? fileDiff.diff : '';
   
   // Build file link
