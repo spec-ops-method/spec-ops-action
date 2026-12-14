@@ -69,7 +69,7 @@ jobs:
 | Input | Description | Default |
 |-------|-------------|---------|
 | `issue-title-template` | Handlebars template for issue title | `Specification Change: {{ filename }}` |
-| `issue-body-template` | Path to template file or inline template | Built-in template |
+| `issue-body-template` | Path to a template file, or an inline template (any value containing `{{` or a newline is treated as inline) | Built-in template |
 | `include-diff` | Include file diff in issue body | `true` |
 | `diff-context-lines` | Lines of context in diff | `3` |
 | `max-diff-lines` | Maximum diff lines (truncates if exceeded) | `500` |

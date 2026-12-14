@@ -62,6 +62,15 @@ describe('template-renderer', () => {
       expect(result.title).toBe('[SPEC] api-specification.md - modified');
     });
 
+    it('treats an inline template containing a URL as inline, not a file path', () => {
+      const options = {
+        ...defaultRenderOptions,
+        bodyTemplate: 'See https://example.com/specs for {{ filename }}',
+      };
+      const result = renderIssue(mockFileDiff, options, mockContext);
+      expect(result.body).toBe('See https://example.com/specs for api-specification.md');
+    });
+
     it('should include file path in body', () => {
       const result = renderIssue(mockFileDiff, defaultRenderOptions, mockContext);
       expect(result.body).toContain('docs/api-specification.md');

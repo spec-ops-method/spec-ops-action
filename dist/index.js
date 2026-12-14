@@ -51218,8 +51218,10 @@ function resolveBodyTemplate(templateInput) {
     if (!templateInput || templateInput.trim() === '') {
         return DEFAULT_TEMPLATE;
     }
-    // Check if it's a file path
-    if (templateInput.endsWith('.md') || templateInput.includes('/')) {
+    // Anything with Handlebars syntax or multiple lines is an inline template,
+    // even if it contains '/' (e.g. a URL)
+    const looksInline = templateInput.includes('\n') || templateInput.includes('{{');
+    if (!looksInline && (templateInput.endsWith('.md') || templateInput.includes('/'))) {
         try {
             const repoRoot = process.cwd();
             const templatePath = __WEBPACK_EXTERNAL_MODULE_path_resolve__(repoRoot, templateInput);
