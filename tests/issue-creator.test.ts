@@ -3,6 +3,7 @@ import {
   createIssues,
   findOpenSpecIssues,
   issueMarker,
+  updateIssueMarker,
   parseCommaSeparatedList,
   resolveMilestone,
   IssueOptions,
@@ -21,6 +22,7 @@ function fakeOctokit(openIssues: FakeIssue[]) {
     list: [] as Record<string, unknown>[],
     create: [] as Record<string, unknown>[],
     comment: [] as Record<string, unknown>[],
+    update: [] as Record<string, unknown>[],
   };
   let nextNumber = 100;
   const octokit = {
@@ -40,6 +42,10 @@ function fakeOctokit(openIssues: FakeIssue[]) {
           calls.comment.push(params);
           return { data: {} };
         },
+        update: async (params: Record<string, unknown>) => {
+          calls.update.push(params);
+          return { data: {} };
+        },
       },
     },
   } as unknown as Octokit;
@@ -47,9 +53,10 @@ function fakeOctokit(openIssues: FakeIssue[]) {
 }
 
 const repoRef = { owner: 'o', repo: 'r' };
-const rendered = (filePath: string) => ({
+const rendered = (filePath: string, previousPath?: string) => ({
   rendered: { title: `Spec: ${filePath}`, body: `diff for ${filePath}` },
   filePath,
+  ...(previousPath ? { previousPath } : {}),
 });
 const options = (onExistingIssue: IssueOptions['onExistingIssue']): IssueOptions => ({
   labels: ['spec-change'],
@@ -158,6 +165,135 @@ describe('issue-creator', () => {
       expect(results.map(r => r.action)).toEqual(['commented', 'created']);
       expect(calls.comment).toHaveLength(0);
       expect(calls.create).toHaveLength(0);
+      expect(calls.update).toHaveLength(0);
+    });
+
+    it('matches an open issue via previousPath on rename, comments, and updates the marker', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/old-spec.md')]);
+
+      const [result] = await createIssues(
+        octokit,
+        repoRef,
+        [rendered('docs/new-spec.md', 'docs/old-spec.md')],
+        options('comment'),
+        false
+      );
+
+      expect(result).toEqual({
+        success: true,
+        action: 'commented',
+        issue: { number: 7, url: 'https://x/7', title: 't' },
+        filePath: 'docs/new-spec.md',
+      });
+      expect(calls.create).toHaveLength(0);
+      expect(calls.comment).toEqual([
+        expect.objectContaining({
+          issue_number: 7,
+          body: expect.stringContaining('renamed from `docs/old-spec.md`'),
+        }),
+      ]);
+      expect(calls.update).toEqual([
+        expect.objectContaining({
+          issue_number: 7,
+          body: `body\n\n${issueMarker('docs/new-spec.md')}`,
+        }),
+      ]);
+    });
+
+    it('matches previousPath in skip mode and updates the marker without commenting', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/old-spec.md')]);
+
+      const [result] = await createIssues(
+        octokit,
+        repoRef,
+        [rendered('docs/new-spec.md', 'docs/old-spec.md')],
+        options('skip'),
+        false
+      );
+
+      expect(result).toMatchObject({ action: 'skipped', issue: { number: 7 } });
+      expect(calls.comment).toHaveLength(0);
+      expect(calls.create).toHaveLength(0);
+      expect(calls.update).toEqual([
+        expect.objectContaining({
+          issue_number: 7,
+          body: `body\n\n${issueMarker('docs/new-spec.md')}`,
+        }),
+      ]);
+    });
+
+    it('does not re-update the marker when the open issue already tracks the new path', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/new-spec.md')]);
+
+      const [result] = await createIssues(
+        octokit,
+        repoRef,
+        [rendered('docs/new-spec.md', 'docs/old-spec.md')],
+        options('comment'),
+        false
+      );
+
+      expect(result).toMatchObject({ action: 'commented', issue: { number: 7 } });
+      expect(calls.comment).toHaveLength(1);
+      expect(calls.update).toHaveLength(0);
+    });
+
+    it('keeps the renamed file issue separate when a new file is added at previousPath', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/old-spec.md')]);
+
+      const results = await createIssues(
+        octokit,
+        repoRef,
+        [
+          rendered('docs/old-spec.md'),
+          rendered('docs/z-new-spec.md', 'docs/old-spec.md'),
+        ],
+        options('comment'),
+        false
+      );
+
+      expect(results.map(r => [r.filePath, r.action, r.issue?.number])).toEqual([
+        ['docs/old-spec.md', 'created', 100],
+        ['docs/z-new-spec.md', 'commented', 7],
+      ]);
+      expect(calls.update).toEqual([
+        expect.objectContaining({
+          issue_number: 7,
+          body: `body\n\n${issueMarker('docs/z-new-spec.md')}`,
+        }),
+      ]);
+    });
+
+    it('does not update markers in dry run mode when matched via previousPath', async () => {
+      const { octokit, calls } = fakeOctokit([trackedIssue(7, 'docs/old-spec.md')]);
+
+      const [result] = await createIssues(
+        octokit,
+        repoRef,
+        [rendered('docs/new-spec.md', 'docs/old-spec.md')],
+        options('comment'),
+        true
+      );
+
+      expect(result).toMatchObject({ action: 'commented', issue: { number: 7 } });
+      expect(calls.comment).toHaveLength(0);
+      expect(calls.update).toHaveLength(0);
+      expect(calls.create).toHaveLength(0);
+    });
+  });
+
+  describe('updateIssueMarker', () => {
+    it('replaces an existing marker while preserving surrounding content', () => {
+      const original = `## Spec\n- [x] Checked\n\n${issueMarker('docs/old.md')}`;
+      expect(updateIssueMarker(original, 'docs/new $pec-->.md')).toBe(
+        `## Spec\n- [x] Checked\n\n${issueMarker('docs/new $pec-->.md')}`
+      );
+    });
+
+    it('appends a marker when none is present', () => {
+      expect(updateIssueMarker('## Spec', 'docs/new.md')).toBe(
+        `## Spec\n\n${issueMarker('docs/new.md')}`
+      );
     });
   });
 

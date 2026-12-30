@@ -81,6 +81,10 @@ inputs:
     description: 'Create issues when specification files are deleted'
     required: false
     default: 'true'
+  create-on-pure-renames:
+    description: 'Create issues when specification files are renamed without content changes (100% similarity)'
+    required: false
+    default: 'false'
   on-existing-issue:
     description: 'What to do when an open issue created by this action already tracks the changed file: comment (add the new diff as a comment), skip, or create (always open a new issue)'
     required: false

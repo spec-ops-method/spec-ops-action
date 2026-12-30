@@ -91,6 +91,7 @@ jobs:
 |-------|-------------|---------|
 | `create-on-new-files` | Create issues for new spec files | `true` |
 | `create-on-deleted-files` | Create issues for deleted spec files | `true` |
+| `create-on-pure-renames` | Create issues for spec files renamed with no content changes | `false` |
 | `on-existing-issue` | When an open issue already tracks the file: `comment`, `skip`, or `create` (always open a new issue) | `comment` |
 | `dry-run` | Log without creating issues | `false` |
 | `github-token` | GitHub token for API access | `${{ github.token }}` |
@@ -169,7 +170,7 @@ Then reference it:
 
 ### Handling Repeated Changes
 
-By default, if an open issue created by this action already tracks a spec file, a later change to that file (for example, another push to the same PR) adds a comment with the new diff instead of opening a new issue. The action finds these issues using a hidden marker in the issue body, among open issues that have all the configured `labels`. Issues created by versions before this feature don't have the marker, so they aren't matched.
+By default, if an open issue created by this action already tracks a spec file, a later change to that file (for example, another push to the same PR) adds a comment with the new diff instead of opening a new issue. If a tracked file is renamed, the action matches the issue via its previous path and updates the hidden marker to the new path. The action finds these issues using a hidden marker in the issue body, among open issues that have all the configured `labels`. Issues created by versions before this feature don't have the marker, so they aren't matched.
 
 ```yaml
 - uses: spec-ops-method/spec-ops-action@v1

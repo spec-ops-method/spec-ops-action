@@ -19,6 +19,16 @@ export interface CreatedIssue {
   title: string;
 }
 
+export interface TrackedIssue extends CreatedIssue {
+  body?: string;
+}
+
+export interface IssueToCreate {
+  rendered: RenderedIssue;
+  filePath: string;
+  previousPath?: string;
+}
+
 export interface IssueCreationResult {
   success: boolean;
   action?: 'created' | 'commented' | 'skipped';
@@ -45,13 +55,25 @@ export function issueMarker(filePath: string): string {
 }
 
 /**
+ * Replaces the hidden tracking marker in an issue body with a marker for
+ * newFilePath (or appends one if none is present).
+ */
+export function updateIssueMarker(body: string, newFilePath: string): string {
+  const newMarker = issueMarker(newFilePath);
+  if (MARKER_PATTERN.test(body)) {
+    return body.replace(MARKER_PATTERN, () => newMarker);
+  }
+  return `${body}\n\n${newMarker}`;
+}
+
+/**
  * Finds open issues created by this action, keyed by the spec file they track
  */
 export async function findOpenSpecIssues(
   octokit: Octokit,
   repoRef: RepoRef,
   labels: string[]
-): Promise<Map<string, CreatedIssue>> {
+): Promise<Map<string, TrackedIssue>> {
   const issues = await octokit.paginate(octokit.rest.issues.listForRepo, {
     ...repoRef,
     state: 'open',
@@ -59,7 +81,7 @@ export async function findOpenSpecIssues(
     ...(labels.length > 0 ? { labels: labels.join(',') } : {}),
   });
 
-  const byFile = new Map<string, CreatedIssue>();
+  const byFile = new Map<string, TrackedIssue>();
   // Oldest first, so the earliest matching issue wins
   for (const issue of [...issues].sort((a, b) => a.number - b.number)) {
     if (issue.pull_request) continue;
@@ -72,7 +94,12 @@ export async function findOpenSpecIssues(
       continue;
     }
     if (!byFile.has(filePath)) {
-      byFile.set(filePath, { number: issue.number, url: issue.html_url, title: issue.title });
+      byFile.set(filePath, {
+        number: issue.number,
+        url: issue.html_url,
+        title: issue.title,
+        body: issue.body ?? undefined,
+      });
     }
   }
   return byFile;
@@ -84,11 +111,11 @@ export async function findOpenSpecIssues(
 export async function createIssues(
   octokit: Octokit,
   repoRef: RepoRef,
-  issues: Array<{ rendered: RenderedIssue; filePath: string }>,
+  issues: IssueToCreate[],
   options: IssueOptions,
   dryRun: boolean
 ): Promise<IssueCreationResult[]> {
-  let existing = new Map<string, CreatedIssue>();
+  let existing = new Map<string, TrackedIssue>();
   if (options.onExistingIssue !== 'create') {
     try {
       existing = await findOpenSpecIssues(octokit, repoRef, options.labels);
@@ -106,25 +133,57 @@ export async function createIssues(
     core.info('🔍 Dry run mode - no issues will be created or commented on');
   }
 
+  // Reserve existing issues whose tracked path was renamed in this batch so a
+  // newly added file at the old path does not claim the renamed file's issue
+  const claimedPreviousPaths = new Set(
+    issues
+      .filter(
+        i =>
+          i.previousPath &&
+          i.previousPath !== i.filePath &&
+          !existing.has(i.filePath) &&
+          existing.has(i.previousPath)
+      )
+      .map(i => i.previousPath!)
+  );
+
   const results: IssueCreationResult[] = [];
-  for (const { rendered, filePath } of issues) {
-    const match = existing.get(filePath);
+  for (const { rendered, filePath, previousPath } of issues) {
+    const directMatch = !claimedPreviousPaths.has(filePath) ? existing.get(filePath) : undefined;
+    const previousMatch = !directMatch && previousPath ? existing.get(previousPath) : undefined;
+    const match = directMatch ?? previousMatch;
+    const matchedPreviousPath = !directMatch && !!previousMatch && !!previousPath;
+
     try {
       if (match && options.onExistingIssue === 'skip') {
+        const issueRef: CreatedIssue = { number: match.number, url: match.url, title: match.title };
+        if (matchedPreviousPath) {
+          await syncRenamedIssueMarker(octokit, repoRef, match, previousPath, filePath, existing, dryRun);
+        }
         core.info(`⏭️  Skipping ${filePath}: open issue #${match.number} already tracks it`);
-        results.push({ success: true, action: 'skipped', issue: match, filePath });
+        results.push({ success: true, action: 'skipped', issue: issueRef, filePath });
       } else if (match && options.onExistingIssue === 'comment') {
+        const issueRef: CreatedIssue = { number: match.number, url: match.url, title: match.title };
         if (dryRun) {
           core.info(`\n💬 Would comment on #${match.number} for: ${filePath}`);
+          if (matchedPreviousPath) {
+            await syncRenamedIssueMarker(octokit, repoRef, match, previousPath, filePath, existing, true);
+          }
         } else {
+          const heading = matchedPreviousPath
+            ? `### Specification updated again (renamed from \`${previousPath}\`)`
+            : '### Specification updated again';
           await octokit.rest.issues.createComment({
             ...repoRef,
             issue_number: match.number,
-            body: `### Specification updated again\n\n${rendered.body}`,
+            body: `${heading}\n\n${rendered.body}`,
           });
           core.info(`💬 Commented on issue #${match.number} for ${filePath}: ${match.url}`);
+          if (matchedPreviousPath) {
+            await syncRenamedIssueMarker(octokit, repoRef, match, previousPath, filePath, existing, false);
+          }
         }
-        results.push({ success: true, action: 'commented', issue: match, filePath });
+        results.push({ success: true, action: 'commented', issue: issueRef, filePath });
       } else if (dryRun) {
         logDryRunIssue(rendered, filePath, options);
         results.push({
@@ -149,6 +208,45 @@ export async function createIssues(
   }
 
   return results;
+}
+
+async function syncRenamedIssueMarker(
+  octokit: Octokit,
+  repoRef: RepoRef,
+  match: TrackedIssue,
+  previousPath: string,
+  newPath: string,
+  existing: Map<string, TrackedIssue>,
+  dryRun: boolean
+): Promise<void> {
+  const updatedBody = match.body !== undefined ? updateIssueMarker(match.body, newPath) : undefined;
+  if (dryRun) {
+    core.info(`   Would update tracking marker on #${match.number} from ${previousPath} to ${newPath}`);
+    moveTrackedIssue(existing, match, previousPath, newPath, updatedBody);
+    return;
+  }
+  if (updatedBody !== undefined && updatedBody !== match.body) {
+    await octokit.rest.issues.update({
+      ...repoRef,
+      issue_number: match.number,
+      body: updatedBody,
+    });
+    core.info(`🔄 Updated tracking marker on issue #${match.number} from ${previousPath} to ${newPath}`);
+  }
+  moveTrackedIssue(existing, match, previousPath, newPath, updatedBody);
+}
+
+function moveTrackedIssue(
+  existing: Map<string, TrackedIssue>,
+  match: TrackedIssue,
+  previousPath: string,
+  newPath: string,
+  updatedBody: string | undefined
+): void {
+  if (existing.get(previousPath)?.number === match.number) {
+    existing.delete(previousPath);
+  }
+  existing.set(newPath, { ...match, body: updatedBody });
 }
 
 async function createIssue(

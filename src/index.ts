@@ -39,6 +39,7 @@ interface ActionInputs {
   // Behavior
   createOnNewFiles: boolean;
   createOnDeletedFiles: boolean;
+  createOnPureRenames: boolean;
   onExistingIssue: OnExistingIssue;
   dryRun: boolean;
   githubToken: string;
@@ -80,6 +81,7 @@ async function run(): Promise<void> {
       caseSensitive: inputs.caseSensitive,
       createOnNewFiles: inputs.createOnNewFiles,
       createOnDeletedFiles: inputs.createOnDeletedFiles,
+      createOnPureRenames: inputs.createOnPureRenames,
     };
 
     const range = await resolveDiffRange({
@@ -140,6 +142,7 @@ async function run(): Promise<void> {
     const issuesToCreate = diffs.map(fileDiff => ({
       rendered: renderIssue(fileDiff, renderOptions, templateContext),
       filePath: fileDiff.file.path,
+      ...(fileDiff.file.previousPath ? { previousPath: fileDiff.file.previousPath } : {}),
     }));
 
     const octokit = github.getOctokit(inputs.githubToken);
@@ -233,6 +236,9 @@ function parseInputs(): ActionInputs {
     // Behavior
     createOnNewFiles: core.getBooleanInput('create-on-new-files'),
     createOnDeletedFiles: core.getBooleanInput('create-on-deleted-files'),
+    createOnPureRenames: core.getInput('create-on-pure-renames')
+      ? core.getBooleanInput('create-on-pure-renames')
+      : false,
     onExistingIssue: parseOnExistingIssue(core.getInput('on-existing-issue')),
     dryRun: core.getBooleanInput('dry-run'),
     githubToken: core.getInput('github-token') || process.env.GITHUB_TOKEN || '',

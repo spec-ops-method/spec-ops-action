@@ -7,6 +7,7 @@ export interface ChangedFile {
   path: string;
   changeType: 'added' | 'modified' | 'deleted' | 'renamed';
   previousPath?: string;
+  similarity?: number;
 }
 
 export interface FileDetectorOptions {
@@ -15,6 +16,7 @@ export interface FileDetectorOptions {
   caseSensitive: boolean;
   createOnNewFiles: boolean;
   createOnDeletedFiles: boolean;
+  createOnPureRenames?: boolean;
 }
 
 /**
@@ -24,13 +26,22 @@ export async function detectChangedFiles(
   options: FileDetectorOptions,
   range: DiffRange | null
 ): Promise<ChangedFile[]> {
-  const { patterns, excludePatterns, caseSensitive, createOnNewFiles, createOnDeletedFiles } = options;
+  const {
+    patterns,
+    excludePatterns,
+    caseSensitive,
+    createOnNewFiles,
+    createOnDeletedFiles,
+    createOnPureRenames = false,
+  } = options;
 
   // Get the list of changed files from git
   const changedFiles = await getChangedFilesFromGit(range);
   
   core.debug(`Found ${changedFiles.length} changed files in git`);
-  changedFiles.forEach(f => core.debug(`  ${f.changeType}: ${f.path}`));
+  changedFiles.forEach(f =>
+    core.debug(`  ${f.changeType}${f.similarity !== undefined ? ` (${f.similarity}%)` : ''}: ${f.path}`)
+  );
 
   // Filter files based on patterns
   const matchedFiles = filterFilesByPatterns(
@@ -50,6 +61,11 @@ export async function detectChangedFiles(
     }
     if (file.changeType === 'deleted' && !createOnDeletedFiles) {
       core.debug(`Skipping deleted file (create-on-deleted-files=false): ${file.path}`);
+      return false;
+    }
+    if (file.changeType === 'renamed' && file.similarity === 100 && !createOnPureRenames) {
+      const from = file.previousPath ? `${file.previousPath} -> ` : '';
+      core.info(`⏭️  Skipping pure rename (create-on-pure-renames=false): ${from}${file.path}`);
       return false;
     }
     return true;
@@ -88,8 +104,8 @@ async function getChangedFilesFromGit(range: DiffRange | null): Promise<ChangedF
 /**
  * Parses the output of git diff --name-status
  */
-function parseGitDiffNameStatus(output: string): ChangedFile[] {
-  const lines = output.trim().split('\n').filter(line => line.length > 0);
+export function parseGitDiffNameStatus(output: string): ChangedFile[] {
+  const lines = output.trim().split(/\r?\n/).filter(line => line.length > 0);
   const files: ChangedFile[] = [];
 
   for (const line of lines) {
@@ -100,15 +116,19 @@ function parseGitDiffNameStatus(output: string): ChangedFile[] {
     if (!path) continue;
 
     let changeType: ChangedFile['changeType'];
-    let previousPath: string | undefined;
 
     if (status.startsWith('R')) {
       // Renamed file: R100\told-name\tnew-name
-      changeType = 'renamed';
-      previousPath = path;
       const newPath = parts[2];
       if (newPath) {
-        files.push({ path: newPath, changeType, previousPath });
+        const scoreText = status.slice(1);
+        const similarity = /^\d+$/.test(scoreText) ? parseInt(scoreText, 10) : undefined;
+        files.push({
+          path: newPath,
+          changeType: 'renamed',
+          previousPath: path,
+          ...(similarity !== undefined ? { similarity } : {}),
+        });
       }
       continue;
     } else if (status === 'A') {
@@ -122,7 +142,7 @@ function parseGitDiffNameStatus(output: string): ChangedFile[] {
       changeType = 'modified';
     }
 
-    files.push({ path, changeType, previousPath });
+    files.push({ path, changeType });
   }
 
   return files;

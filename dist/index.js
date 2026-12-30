@@ -50904,11 +50904,11 @@ async function commitExists(rev) {
  * Detects which specification files have changed in the current commit or PR
  */
 async function detectChangedFiles(options, range) {
-    const { patterns, excludePatterns, caseSensitive, createOnNewFiles, createOnDeletedFiles } = options;
+    const { patterns, excludePatterns, caseSensitive, createOnNewFiles, createOnDeletedFiles, createOnPureRenames = false, } = options;
     // Get the list of changed files from git
     const changedFiles = await getChangedFilesFromGit(range);
     core_debug(`Found ${changedFiles.length} changed files in git`);
-    changedFiles.forEach(f => core_debug(`  ${f.changeType}: ${f.path}`));
+    changedFiles.forEach(f => core_debug(`  ${f.changeType}${f.similarity !== undefined ? ` (${f.similarity}%)` : ''}: ${f.path}`));
     // Filter files based on patterns
     const matchedFiles = filterFilesByPatterns(changedFiles, patterns, excludePatterns, caseSensitive);
     core_debug(`After pattern filtering: ${matchedFiles.length} files match`);
@@ -50920,6 +50920,11 @@ async function detectChangedFiles(options, range) {
         }
         if (file.changeType === 'deleted' && !createOnDeletedFiles) {
             core_debug(`Skipping deleted file (create-on-deleted-files=false): ${file.path}`);
+            return false;
+        }
+        if (file.changeType === 'renamed' && file.similarity === 100 && !createOnPureRenames) {
+            const from = file.previousPath ? `${file.previousPath} -> ` : '';
+            info(`⏭️  Skipping pure rename (create-on-pure-renames=false): ${from}${file.path}`);
             return false;
         }
         return true;
@@ -50953,7 +50958,7 @@ async function getChangedFilesFromGit(range) {
  * Parses the output of git diff --name-status
  */
 function parseGitDiffNameStatus(output) {
-    const lines = output.trim().split('\n').filter(line => line.length > 0);
+    const lines = output.trim().split(/\r?\n/).filter(line => line.length > 0);
     const files = [];
     for (const line of lines) {
         const parts = line.split('\t');
@@ -50962,14 +50967,18 @@ function parseGitDiffNameStatus(output) {
         if (!path)
             continue;
         let changeType;
-        let previousPath;
         if (status.startsWith('R')) {
             // Renamed file: R100\told-name\tnew-name
-            changeType = 'renamed';
-            previousPath = path;
             const newPath = parts[2];
             if (newPath) {
-                files.push({ path: newPath, changeType, previousPath });
+                const scoreText = status.slice(1);
+                const similarity = /^\d+$/.test(scoreText) ? parseInt(scoreText, 10) : undefined;
+                files.push({
+                    path: newPath,
+                    changeType: 'renamed',
+                    previousPath: path,
+                    ...(similarity !== undefined ? { similarity } : {}),
+                });
             }
             continue;
         }
@@ -50986,7 +50995,7 @@ function parseGitDiffNameStatus(output) {
             // Default to modified for other statuses (C for copied, etc.)
             changeType = 'modified';
         }
-        files.push({ path, changeType, previousPath });
+        files.push({ path, changeType });
     }
     return files;
 }
@@ -51285,6 +51294,17 @@ function issueMarker(filePath) {
     return `<!-- spec-ops-action:file=${encodeURIComponent(filePath)} -->`;
 }
 /**
+ * Replaces the hidden tracking marker in an issue body with a marker for
+ * newFilePath (or appends one if none is present).
+ */
+function updateIssueMarker(body, newFilePath) {
+    const newMarker = issueMarker(newFilePath);
+    if (MARKER_PATTERN.test(body)) {
+        return body.replace(MARKER_PATTERN, () => newMarker);
+    }
+    return `${body}\n\n${newMarker}`;
+}
+/**
  * Finds open issues created by this action, keyed by the spec file they track
  */
 async function findOpenSpecIssues(octokit, repoRef, labels) {
@@ -51310,7 +51330,12 @@ async function findOpenSpecIssues(octokit, repoRef, labels) {
             continue;
         }
         if (!byFile.has(filePath)) {
-            byFile.set(filePath, { number: issue.number, url: issue.html_url, title: issue.title });
+            byFile.set(filePath, {
+                number: issue.number,
+                url: issue.html_url,
+                title: issue.title,
+                body: issue.body ?? undefined,
+            });
         }
     }
     return byFile;
@@ -51336,27 +51361,52 @@ async function createIssues(octokit, repoRef, issues, options, dryRun) {
     if (dryRun) {
         info('🔍 Dry run mode - no issues will be created or commented on');
     }
+    // Reserve existing issues whose tracked path was renamed in this batch so a
+    // newly added file at the old path does not claim the renamed file's issue
+    const claimedPreviousPaths = new Set(issues
+        .filter(i => i.previousPath &&
+        i.previousPath !== i.filePath &&
+        !existing.has(i.filePath) &&
+        existing.has(i.previousPath))
+        .map(i => i.previousPath));
     const results = [];
-    for (const { rendered, filePath } of issues) {
-        const match = existing.get(filePath);
+    for (const { rendered, filePath, previousPath } of issues) {
+        const directMatch = !claimedPreviousPaths.has(filePath) ? existing.get(filePath) : undefined;
+        const previousMatch = !directMatch && previousPath ? existing.get(previousPath) : undefined;
+        const match = directMatch ?? previousMatch;
+        const matchedPreviousPath = !directMatch && !!previousMatch && !!previousPath;
         try {
             if (match && options.onExistingIssue === 'skip') {
+                const issueRef = { number: match.number, url: match.url, title: match.title };
+                if (matchedPreviousPath) {
+                    await syncRenamedIssueMarker(octokit, repoRef, match, previousPath, filePath, existing, dryRun);
+                }
                 info(`⏭️  Skipping ${filePath}: open issue #${match.number} already tracks it`);
-                results.push({ success: true, action: 'skipped', issue: match, filePath });
+                results.push({ success: true, action: 'skipped', issue: issueRef, filePath });
             }
             else if (match && options.onExistingIssue === 'comment') {
+                const issueRef = { number: match.number, url: match.url, title: match.title };
                 if (dryRun) {
                     info(`\n💬 Would comment on #${match.number} for: ${filePath}`);
+                    if (matchedPreviousPath) {
+                        await syncRenamedIssueMarker(octokit, repoRef, match, previousPath, filePath, existing, true);
+                    }
                 }
                 else {
+                    const heading = matchedPreviousPath
+                        ? `### Specification updated again (renamed from \`${previousPath}\`)`
+                        : '### Specification updated again';
                     await octokit.rest.issues.createComment({
                         ...repoRef,
                         issue_number: match.number,
-                        body: `### Specification updated again\n\n${rendered.body}`,
+                        body: `${heading}\n\n${rendered.body}`,
                     });
                     info(`💬 Commented on issue #${match.number} for ${filePath}: ${match.url}`);
+                    if (matchedPreviousPath) {
+                        await syncRenamedIssueMarker(octokit, repoRef, match, previousPath, filePath, existing, false);
+                    }
                 }
-                results.push({ success: true, action: 'commented', issue: match, filePath });
+                results.push({ success: true, action: 'commented', issue: issueRef, filePath });
             }
             else if (dryRun) {
                 logDryRunIssue(rendered, filePath, options);
@@ -51383,6 +51433,29 @@ async function createIssues(octokit, repoRef, issues, options, dryRun) {
         }
     }
     return results;
+}
+async function syncRenamedIssueMarker(octokit, repoRef, match, previousPath, newPath, existing, dryRun) {
+    const updatedBody = match.body !== undefined ? updateIssueMarker(match.body, newPath) : undefined;
+    if (dryRun) {
+        info(`   Would update tracking marker on #${match.number} from ${previousPath} to ${newPath}`);
+        moveTrackedIssue(existing, match, previousPath, newPath, updatedBody);
+        return;
+    }
+    if (updatedBody !== undefined && updatedBody !== match.body) {
+        await octokit.rest.issues.update({
+            ...repoRef,
+            issue_number: match.number,
+            body: updatedBody,
+        });
+        info(`🔄 Updated tracking marker on issue #${match.number} from ${previousPath} to ${newPath}`);
+    }
+    moveTrackedIssue(existing, match, previousPath, newPath, updatedBody);
+}
+function moveTrackedIssue(existing, match, previousPath, newPath, updatedBody) {
+    if (existing.get(previousPath)?.number === match.number) {
+        existing.delete(previousPath);
+    }
+    existing.set(newPath, { ...match, body: updatedBody });
 }
 async function createIssue(octokit, repoRef, rendered, filePath, options) {
     info(`Creating issue for: ${filePath}`);
@@ -51496,6 +51569,7 @@ async function run() {
             caseSensitive: inputs.caseSensitive,
             createOnNewFiles: inputs.createOnNewFiles,
             createOnDeletedFiles: inputs.createOnDeletedFiles,
+            createOnPureRenames: inputs.createOnPureRenames,
         };
         const range = await resolveDiffRange({
             eventName,
@@ -51546,6 +51620,7 @@ async function run() {
         const issuesToCreate = diffs.map(fileDiff => ({
             rendered: renderIssue(fileDiff, renderOptions, templateContext),
             filePath: fileDiff.file.path,
+            ...(fileDiff.file.previousPath ? { previousPath: fileDiff.file.previousPath } : {}),
         }));
         const octokit = getOctokit(inputs.githubToken);
         const milestoneNumber = await resolveMilestone(octokit, github_context.repo, inputs.milestone);
@@ -51619,6 +51694,9 @@ function parseInputs() {
         // Behavior
         createOnNewFiles: getBooleanInput('create-on-new-files'),
         createOnDeletedFiles: getBooleanInput('create-on-deleted-files'),
+        createOnPureRenames: getInput('create-on-pure-renames')
+            ? getBooleanInput('create-on-pure-renames')
+            : false,
         onExistingIssue: parseOnExistingIssue(getInput('on-existing-issue')),
         dryRun: getBooleanInput('dry-run'),
         githubToken: getInput('github-token') || process.env.GITHUB_TOKEN || '',
